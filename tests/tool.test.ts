@@ -4,7 +4,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { DynamicStructuredTool } from '@langchain/core/tools';
-import { createFoxNoseTool } from '../src/tool.js';
+import { createFoxNoseTool, UNTRUSTED_NOTE } from '../src/tool.js';
 import { FoxNoseRetriever } from '../src/retriever.js';
 import { createMockFluxClient, createMockEmbeddings } from './fixtures.js';
 
@@ -49,6 +49,17 @@ describe('createFoxNoseTool — creation', () => {
       folderPath: 'kb',
       pageContentField: 'body',
       description: 'Search my docs.',
+    });
+    expect(tool.description).toBe(`Search my docs. ${UNTRUSTED_NOTE}`);
+  });
+
+  it('uses the custom description as given without marking', () => {
+    const tool = createFoxNoseTool({
+      client: createMockFluxClient() as any,
+      folderPath: 'kb',
+      pageContentField: 'body',
+      description: 'Search my docs.',
+      markUntrusted: false,
     });
     expect(tool.description).toBe('Search my docs.');
   });

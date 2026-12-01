@@ -156,6 +156,8 @@ export class FoxNoseLoader extends BaseDocumentLoader {
       metadataFields: fields.metadataFields,
       excludeMetadataFields: fields.excludeMetadataFields,
       includeSysMetadata: fields.includeSysMetadata,
+      includeTrustMetadata: fields.includeTrustMetadata,
+      requireTrustMetadata: fields.requireTrustMetadata,
     };
   }
 

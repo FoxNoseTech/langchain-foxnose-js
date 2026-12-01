@@ -243,6 +243,8 @@ export class FoxNoseRetriever extends BaseRetriever {
       metadataFields: fields.metadataFields,
       excludeMetadataFields: fields.excludeMetadataFields,
       includeSysMetadata: fields.includeSysMetadata,
+      includeTrustMetadata: fields.includeTrustMetadata,
+      requireTrustMetadata: fields.requireTrustMetadata,
     };
   }
 

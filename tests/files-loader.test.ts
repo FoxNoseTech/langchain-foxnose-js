@@ -1,0 +1,263 @@
+/**
+ * FoxNoseFilesLoader: page text, flags and page images of a files collection.
+ */
+
+import { BaseDocumentLoader } from '@langchain/core/document_loaders/base';
+import { describe, expect, it, vi } from 'vitest';
+
+import { FoxNoseFilesLoader, PAGE_IMAGE_MAX_BYTES } from '../src/files-loader.js';
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+const FILE_TRUST = {
+  version: 1,
+  source: 'end_user_upload',
+  upload: '9b1e',
+  verdict: 'suspicious',
+  reasons: ['hidden_text'],
+  processing: 'agent_ready',
+  redacted: [{ page: 1, reason: 'low_legibility', boxes: [[0.1, 0.2, 0.3, 0.4]] }],
+  unreliable: [{ page: 2, reason: 'low_confidence', scope: 'line', lines: [3], boxes: [] }],
+  tainted_paths: ['file.original_filename', 'content'],
+};
+const RECORD = {
+  _sys: { key: 'inv-1', folder: 'attachments' },
+  data: {
+    file: {
+      uuid: '9b1e',
+      kind: 'document',
+      page_count: 2,
+      mime_type: 'application/pdf',
+      name: 'March invoice',
+      original_filename: 'invoice_march.pdf',
+      processing: 'agent_ready',
+      trust: { verdict: 'suspicious', reasons: ['hidden_text'] },
+    },
+    content: [
+      { page: 2, text: 'Total 40' },
+      { page: 1, text: '# Invoice' },
+    ],
+    content_flags: {},
+    trust: FILE_TRUST,
+  },
+};
+const STORAGE_ONLY = {
+  _sys: { key: 'zip-1' },
+  data: {
+    file: { uuid: 'z', processing: 'storage_only' },
+    trust: { ...FILE_TRUST, processing: 'storage_only', tainted_paths: [] },
+  },
+};
+const PLAIN = { _sys: { key: 'p' }, data: { title: 'not a file' } };
+
+function flux(pages: unknown[][]) {
+  const listResources = vi.fn();
+  pages.forEach((results, i) =>
+    listResources.mockResolvedValueOnce({
+      results,
+      next: i < pages.length - 1 ? `https://x/a?next=c${i}` : null,
+    }),
+  );
+  return { listResources } as any;
+}
+
+function management(download: Record<string, unknown> = {}) {
+  return {
+    getFilePage: vi.fn().mockResolvedValue({
+      url: 'https://files.example/page.png?sig=secret',
+      expires_at: '2026-12-01T10:05:00Z',
+      kind: 'page',
+      ...download,
+    }),
+  };
+}
+
+describe('FoxNoseFilesLoader', () => {
+  it('makes one document per page, in page order', async () => {
+    const docs = await new FoxNoseFilesLoader({
+      client: flux([[RECORD]]),
+      collectionPath: 'attachments',
+    }).load();
+    expect(docs.map((d) => d.pageContent)).toEqual(['# Invoice', 'Total 40']);
+    expect(docs[0].metadata).toMatchObject({
+      page: 1,
+      key: 'inv-1',
+      folder: 'attachments',
+      page_count: 2,
+      kind: 'document',
+      name: 'March invoice',
+      original_filename: 'invoice_march.pdf',
+      verdict: 'suspicious',
+      reasons: ['hidden_text'],
+      untrusted: true,
+      untrusted_fields: ['content', 'file'],
+      redacted: [FILE_TRUST.redacted[0]],
+      unreliable: [],
+    });
+    expect(docs[1].metadata.unreliable).toEqual([FILE_TRUST.unreliable[0]]);
+    expect(docs[0].metadata.page_image_url).toBeUndefined();
+  });
+
+  it('is a BaseDocumentLoader', () => {
+    expect(new FoxNoseFilesLoader({ client: flux([[]]), collectionPath: 'a' })).toBeInstanceOf(
+      BaseDocumentLoader,
+    );
+  });
+
+  it('a timeout mid-download leaves no page image', async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    });
+    await expect(dataLoader(fetchImpl as unknown as typeof fetch).load()).rejects.toThrow(
+      /aborted/,
+    );
+  });
+
+  it('joins pages in file mode', async () => {
+    const [doc] = await new FoxNoseFilesLoader({
+      client: flux([[RECORD]]),
+      collectionPath: 'a',
+      mode: 'file',
+      pageSeparator: '\n---\n',
+    }).load();
+    expect(doc.pageContent).toBe('# Invoice\n---\nTotal 40');
+    expect(doc.metadata.pages).toEqual([1, 2]);
+    expect(doc.metadata.untrusted).toBe(true);
+  });
+
+  it('skips storage-only and non-files records', async () => {
+    expect(
+      await new FoxNoseFilesLoader({
+        client: flux([[STORAGE_ONLY, PLAIN]]),
+        collectionPath: 'a',
+      }).load(),
+    ).toEqual([]);
+  });
+
+  it('keeps documents untrusted when trust is malformed', async () => {
+    const record = { ...RECORD, data: { ...RECORD.data, trust: 'broken' } };
+    const docs = await new FoxNoseFilesLoader({
+      client: flux([[record]]),
+      collectionPath: 'a',
+    }).load();
+    expect(docs.every((d) => d.metadata.untrusted === true)).toBe(true);
+    expect(docs[0].metadata.untrusted_fields).toEqual(Object.keys(record.data).sort());
+  });
+
+  it('pages and stops on a repeated cursor', async () => {
+    const listResources = vi
+      .fn()
+      .mockResolvedValueOnce({ results: [RECORD], next: 'https://x/a?next=c1' })
+      .mockResolvedValueOnce({ results: [RECORD], next: 'https://x/a?next=c1' });
+    const loader = new FoxNoseFilesLoader({
+      client: { listResources } as any,
+      collectionPath: 'a',
+      batchSize: 7,
+      params: { q: 1 },
+    });
+    expect(await loader.load()).toHaveLength(4);
+    expect(listResources.mock.calls[0][1]).toEqual({ q: 1, limit: 7 });
+    expect(listResources.mock.calls[1][1]).toEqual({ q: 1, limit: 7, next: 'c1' });
+    expect(listResources).toHaveBeenCalledTimes(2);
+  });
+
+  it('adds image links', async () => {
+    const mgmt = management();
+    const docs = await new FoxNoseFilesLoader({
+      client: flux([[RECORD]]),
+      collectionPath: 'a',
+      pageImages: 'link',
+      managementClient: mgmt,
+      collectionKey: 'mK8nP3tYvBcX',
+    }).load();
+    expect(docs[0].metadata.page_image_url).toBe('https://files.example/page.png?sig=secret');
+    expect(docs[0].metadata.page_image_expires_at).toBe('2026-12-01T10:05:00Z');
+    expect(mgmt.getFilePage.mock.calls).toEqual([
+      ['mK8nP3tYvBcX', 'inv-1', 1],
+      ['mK8nP3tYvBcX', 'inv-1', 2],
+    ]);
+  });
+
+  function dataLoader(fetchImpl: typeof fetch) {
+    return new FoxNoseFilesLoader({
+      client: flux([[RECORD]]),
+      collectionPath: 'a',
+      pageImages: 'data',
+      managementClient: management(),
+      collectionKey: 'k',
+      fetch: fetchImpl,
+    });
+  }
+
+  it('downloads image data as base64', async () => {
+    const seen: Array<[string, RequestInit | undefined]> = [];
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      seen.push([url, init]);
+      return new Response(PNG, { status: 200, headers: { 'Content-Type': 'image/PNG; x=1' } });
+    });
+    const docs = await dataLoader(fetchImpl as unknown as typeof fetch).load();
+    expect(Buffer.from(docs[0].metadata.page_image as string, 'base64')).toEqual(Buffer.from(PNG));
+    expect(docs[0].metadata.page_image_mime_type).toBe('image/png');
+    expect(docs[0].metadata.page_image_url).toBeUndefined();
+    expect(seen[0][1]?.redirect).toBe('manual');
+  });
+
+  it.each<[string, () => Response, RegExp]>([
+    [
+      'non-2xx',
+      () => new Response('no', { status: 403, headers: { 'Content-Type': 'image/png' } }),
+      /HTTP 403/,
+    ],
+    [
+      'wrong type',
+      () => new Response('<p>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+      /image\/png/,
+    ],
+    ['no type', () => new Response(PNG, { status: 200 }), /image\/png/],
+    [
+      'redirect',
+      () =>
+        new Response(null, { status: 302, headers: { Location: 'https://evil.example/x.png' } }),
+      /HTTP 302/,
+    ],
+    [
+      'oversized',
+      () =>
+        new Response(new Uint8Array(PAGE_IMAGE_MAX_BYTES + 1), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        }),
+      /larger than/,
+    ],
+  ])('a %s download fails', async (_name, make, message) => {
+    const fetchImpl = vi.fn(async () => make());
+    await expect(dataLoader(fetchImpl as unknown as typeof fetch).load()).rejects.toThrow(message);
+  });
+
+  it('a failed fetch is reported', async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new TypeError('network down');
+    });
+    await expect(dataLoader(fetchImpl as unknown as typeof fetch).load()).rejects.toThrow(
+      /network down/,
+    );
+  });
+
+  it.each<[Record<string, unknown>, RegExp]>([
+    [{ client: undefined }, /client/],
+    [{ collectionPath: '' }, /collectionPath/],
+    [{ mode: 'doc' }, /mode/],
+    [{ pageImages: 'base64' }, /pageImages/],
+    [{ pageImages: 'link', mode: 'file', collectionKey: 'k', managementClient: {} }, /mode 'page'/],
+    [{ pageImages: 'link', managementClient: {} }, /collectionKey/],
+    [{ pageImages: 'data', collectionKey: 'k' }, /managementClient/],
+    [{ batchSize: 0 }, /batchSize/],
+    [{ batchSize: 1.5 }, /batchSize/],
+    [{ params: { limit: 5 } }, /limit/],
+    [{ params: { next: 'c' } }, /next/],
+    [{ params: { cursor: 'c' } }, /cursor/],
+  ])('refuses %j', (fields, message) => {
+    expect(
+      () => new FoxNoseFilesLoader({ client: flux([[]]), collectionPath: 'a', ...fields } as any),
+    ).toThrow(message);
+  });
+});

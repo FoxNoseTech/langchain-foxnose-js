@@ -10,7 +10,10 @@ export type { FoxNoseRetrieverInput } from './retriever.js';
 export { FoxNoseLoader } from './loader.js';
 export type { FoxNoseLoaderInput } from './loader.js';
 
-export { createFoxNoseTool } from './tool.js';
+export { FoxNoseFilesLoader } from './files-loader.js';
+export type { FoxNoseFilesLoaderInput, PageImageSource } from './files-loader.js';
+
+export { createFoxNoseTool, formatDocumentForAgent } from './tool.js';
 export type {
   CreateFoxNoseToolOptions,
   CreateFoxNoseToolFromRetriever,

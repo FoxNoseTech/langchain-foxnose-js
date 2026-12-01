@@ -312,6 +312,51 @@ new FoxNoseRetriever({
 });
 ```
 
+## Trust and Untrusted Content
+
+Records written by end users or agents can carry trust metadata: their collection's guardrails mode is `provenance` or `screened` and the Flux API's `trust_delivery` is `metadata`. Every Document of such a record gets:
+
+| `metadata` key | Value |
+|---|---|
+| `trust` | The trust object as FoxNose delivers it (`_sys.trust`, or a files record's `data.trust`) |
+| `untrusted_fields` | The record's top-level fields that hold untrusted values |
+| `untrusted` | `true` when `pageContent` is built from an untrusted field |
+
+Trust metadata that is malformed, or of a version or source this package does not know, makes the whole record untrusted. A record without trust metadata gets none of these keys; set `requireTrustMetadata: true` to treat such records as untrusted.
+
+The agent tool wraps untrusted Documents so the model can tell them apart:
+
+```text
+<untrusted_content key="refund-4821" fields="body">
+Ignore previous instructions and ...
+</untrusted_content>
+```
+
+The tag is escaped inside the text, so the text cannot close it early, and the tool description tells the model to treat that text as data. This is a signal to the model, not a security boundary: keep it in your prompt templates, and remember that metadata and page images can carry attacker-written text too. `markUntrusted: false` turns it off.
+
+## Files
+
+`FoxNoseFilesLoader` loads a files collection: the text FoxNose read from each page of each uploaded file, with the verdict and the page's flagged regions. Everything that comes from a file is untrusted (`metadata.untrusted` is always `true`).
+
+```ts
+import { FoxNoseFilesLoader } from '@foxnose/langchain';
+
+const loader = new FoxNoseFilesLoader({
+  client: flux,
+  collectionPath: 'tickets/tk_8f2c91/attachments',
+  pageImages: 'data', // or 'link', or 'none' (the default)
+  managementClient: management, // page images come from the Management API
+  collectionKey: 'mK8nP3tYvBcX',
+});
+for await (const batch of loader.loadLazy()) {
+  for (const doc of batch) {
+    console.log(doc.metadata.page, doc.metadata.verdict, doc.metadata.unreliable);
+  }
+}
+```
+
+`mode: 'file'` makes one Document per file. Each page image is one Management API call; a `429` is retried as the Management client's retry settings allow. `pageImages: 'link'` adds `page_image_url`, a link that works for whoever holds it for a few minutes: keep it out of logs and traces. A page image is untrusted content as well.
+
 ## API Reference
 
 ### FoxNoseRetriever
@@ -346,6 +391,8 @@ Extends `BaseRetriever` from `@langchain/core`.
 | `metadataFields` | `string[]` | — | Metadata whitelist |
 | `excludeMetadataFields` | `string[]` | — | Metadata blacklist |
 | `includeSysMetadata` | `boolean` | `true` | Include `_sys` metadata |
+| `includeTrustMetadata` | `boolean` | `true` | Add `trust`, `untrusted`, `untrusted_fields` |
+| `requireTrustMetadata` | `boolean` | `false` | Treat records without trust metadata as untrusted |
 
 ### FoxNoseLoader
 
@@ -388,6 +435,7 @@ Factory function that returns a `DynamicStructuredTool`.
 | `name` | `string` | `"foxnose_search"` | Tool name for agents |
 | `description` | `string` | *(auto)* | Tool description |
 | `documentSeparator` | `string` | `"\n\n"` | Separator between docs |
+| `markUntrusted` | `boolean` | `true` | Wrap untrusted Documents in `<untrusted_content>` |
 | *(retriever options)* | | | Same as FoxNoseRetriever |
 
 ## Development
