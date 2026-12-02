@@ -46,7 +46,12 @@ const FILE_TRUST = {
 const FILE_RECORD: FoxNoseResult = {
   _sys: { key: 'inv-1', folder: 'attachments' },
   data: {
-    file: { uuid: '9b1e', kind: 'document', processing: 'agent_ready' },
+    file: {
+      uuid: '9b1e',
+      kind: 'document',
+      processing: 'agent_ready',
+      tainted_paths: ['file.original_filename', 'content'],
+    },
     content: [
       { page: 2, text: 'Page two' },
       { page: 1, text: 'Page one' },
@@ -57,6 +62,13 @@ const FILE_RECORD: FoxNoseResult = {
 };
 
 type MapOptions = Parameters<typeof mapResultsToDocuments>[1];
+
+const REGION = { page: 1, reason: 'low_legibility', boxes: [[0.1, 0.2, 0.3, 0.4]] };
+const FLAG = { page: 2, reason: 'low_confidence', scope: 'line', lines: [3], boxes: [] };
+
+function drop(object: Record<string, unknown>, key: string): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(object).filter(([k]) => k !== key));
+}
 
 function one(result: FoxNoseResult, options: MapOptions = {}): Document {
   return mapResultsToDocuments([result], { pageContentField: 'body', ...options })[0];
@@ -186,18 +198,21 @@ describe('trust metadata', () => {
     { ...FILE_TRUST, reasons: null },
     { ...FILE_TRUST, redacted: null },
     { ...FILE_TRUST, unreliable: null },
-    { ...FILE_TRUST, redacted: [{ page: 1, reason: 'x', boxes: null }] },
-    { ...FILE_TRUST, unreliable: [{ page: 1, reason: 'x', lines: null }] },
-    ...['upload', 'reasons', 'redacted', 'unreliable'].map((field) =>
-      Object.fromEntries(Object.entries(FILE_TRUST).filter(([key]) => key !== field)),
-    ),
+    // every field FoxNose sends is required
+    ...Object.keys(FILE_TRUST).map((field) => drop(FILE_TRUST, field)),
+    ...Object.keys(REGION).map((field) => ({ ...FILE_TRUST, redacted: [drop(REGION, field)] })),
+    ...Object.keys(FLAG).map((field) => ({ ...FILE_TRUST, unreliable: [drop(FLAG, field)] })),
+    { ...FILE_TRUST, upload: null },
     { ...FILE_TRUST, upload: 123 },
-    { ...FILE_TRUST, redacted: [{ page: 1, reason: 'x', boxes: [{ secret: 's' }] }] },
-    { ...FILE_TRUST, redacted: [{ page: 1, reason: 'x', boxes: [[0.1, '0.2']] }] },
-    { ...FILE_TRUST, redacted: [{ page: 1, reason: 'x', boxes: [[true, 0, 1, 1]] }] },
-    { ...FILE_TRUST, unreliable: [{ page: 1, reason: 'x', lines: ['three'] }] },
-    { ...FILE_TRUST, unreliable: [{ page: 1, reason: 'x', lines: [1.5] }] },
-    { ...FILE_TRUST, unreliable: [{ page: 1, reason: 'x', scope: {} }] },
+    { ...FILE_TRUST, redacted: [{ ...REGION, boxes: null }] },
+    { ...FILE_TRUST, redacted: [{ ...REGION, boxes: [{ secret: 's' }] }] },
+    { ...FILE_TRUST, redacted: [{ ...REGION, boxes: [[0.1, '0.2']] }] },
+    { ...FILE_TRUST, redacted: [{ ...REGION, boxes: [[true, 0, 1, 1]] }] },
+    { ...FILE_TRUST, redacted: [{ ...REGION, boxes: [[Infinity]] }] },
+    { ...FILE_TRUST, unreliable: [{ ...FLAG, lines: null }] },
+    { ...FILE_TRUST, unreliable: [{ ...FLAG, lines: ['three'] }] },
+    { ...FILE_TRUST, unreliable: [{ ...FLAG, lines: [1.5] }] },
+    { ...FILE_TRUST, unreliable: [{ ...FLAG, scope: {} }] },
     undefined,
   ])('a files record with broken trust %j is untrusted', (trust) => {
     const data: Record<string, unknown> = { ...FILE_RECORD.data, trust };
@@ -205,6 +220,57 @@ describe('trust metadata', () => {
     const doc = one({ ...FILE_RECORD, data }, { pageContentField: 'content' });
     expect(doc.metadata.untrusted).toBe(true);
     expect(doc.metadata.untrusted_fields).toEqual(Object.keys(data).sort());
+  });
+
+  it('reads full regions and flags, a null scope and integer boxes', () => {
+    for (const trust of [
+      { ...FILE_TRUST, redacted: [REGION], unreliable: [FLAG] },
+      { ...FILE_TRUST, unreliable: [{ ...FLAG, scope: null, boxes: [[0, 0.5, 1, 1]] }] },
+    ]) {
+      const data = { ...FILE_RECORD.data, trust };
+      const doc = one({ ...FILE_RECORD, data }, { pageContentField: 'content' });
+      expect(doc.metadata.untrusted_fields).toEqual(['content', 'file']);
+    }
+  });
+
+  it('a customer component with uuid and processing is not a file block', () => {
+    const record: FoxNoseResult = {
+      _sys: { key: 'k' },
+      data: {
+        asset: { uuid: 'customer-id', processing: 'done' },
+        content: [{ page: 1, text: 'a' }],
+      },
+    };
+    expect(isFilesRecord(record)).toBe(false);
+    const doc = one(record, { pageContentField: 'content' });
+    expect(doc.metadata.untrusted).toBeUndefined();
+    expect(doc.pageContent).toBe(String(record.data!.content));
+  });
+
+  it('a file trust object with an unknown source is read, not skipped', () => {
+    // trust-only projection: no file block, a source this package does not know
+    const record: FoxNoseResult = {
+      _sys: { key: 'k' },
+      data: { trust: { ...FILE_TRUST, source: 'future_source' }, body: 'x' },
+    };
+    expect(isFilesRecord(record)).toBe(true);
+    const doc = one(record, { pageContentField: 'body' });
+    expect(doc.metadata.untrusted).toBe(true);
+    expect(doc.metadata.untrusted_fields).toEqual(['body', 'trust']);
+  });
+
+  it('unrecognized trust lists only the real data fields', () => {
+    // the paths an unrecognized object lists are not read
+    const doc = one(withTrust({ version: 2, tainted_paths: ['/ghost'] }), {
+      pageContentField: 'subject',
+    });
+    expect(doc.metadata.untrusted_fields).toEqual(['body', 'status', 'subject']);
+    const data = {
+      ...FILE_RECORD.data,
+      trust: { ...FILE_TRUST, version: 2, tainted_paths: ['ghost'] },
+    };
+    const files = one({ ...FILE_RECORD, data }, { pageContentField: 'content' });
+    expect(files.metadata.untrusted_fields).toEqual(Object.keys(data).sort());
   });
 
   it("a file block under the collection's own key is a files record", () => {
@@ -224,12 +290,14 @@ describe('trust metadata', () => {
   });
 
   it('fileBlock prefers the upload, then file, then the first block', () => {
-    const a = { uuid: 'a', processing: 'agent_ready' };
-    const b = { uuid: 'b', processing: 'agent_ready' };
+    const a = { uuid: 'a', processing: 'agent_ready', tainted_paths: [] };
+    const b = { uuid: 'b', processing: 'agent_ready', tainted_paths: [] };
     expect(fileBlock({ x: a, file: b, trust: { upload: 'a' } })).toBe(a);
     expect(fileBlock({ x: a, file: b, trust: { upload: 'zzz' } })).toBe(b);
     expect(fileBlock({ x: a, y: b })).toBe(a);
     expect(fileBlock({ title: 'no block' })).toEqual({});
+    // uuid and processing alone are a customer component, not a file block
+    expect(fileBlock({ asset: { uuid: 'a', processing: 'done' } })).toEqual({});
   });
 
   it('a page list ignores bad entries', () => {
@@ -406,8 +474,16 @@ describe('review follow-ups', () => {
     );
   });
 
-  it('a files content without valid pages keeps its text form', () => {
-    const data = { ...FILE_RECORD.data, content: [{ text: 'x', page: '1' }] };
+  it.each([[[{ text: 'x', page: '1' }]], [[null, 'loose']], [[]]])(
+    'a files content without valid pages %j is no text',
+    (content) => {
+      const data = { ...FILE_RECORD.data, content };
+      expect(one({ ...FILE_RECORD, data }, { pageContentField: 'content' }).pageContent).toBe('');
+    },
+  );
+
+  it('a files content that is not a list keeps its text form', () => {
+    const data = { ...FILE_RECORD.data, content: { page: 1, text: 'x' } };
     expect(one({ ...FILE_RECORD, data }, { pageContentField: 'content' }).pageContent).toBe(
       String(data.content),
     );

@@ -6,7 +6,7 @@
 
 import { BaseDocumentLoader } from '@langchain/core/document_loaders/base';
 import { Document } from '@langchain/core/documents';
-import type { FluxClient, ManagementClient } from '@foxnose/sdk';
+import type { FluxClient } from '@foxnose/sdk';
 
 import { filePages } from './document-mapper.js';
 import { extractCursor } from './loader.js';
@@ -16,8 +16,13 @@ export const PAGE_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 export const PAGE_IMAGE_TIMEOUT_MS = 30_000;
 const OWNED_PARAMS = ['limit', 'next', 'cursor'];
 
-/** The part of the Management client the loader uses for page images. */
-export type PageImageSource = Pick<ManagementClient, 'getFilePage'>;
+/**
+ * The part of the Management client the loader uses for page images: `getFilePage`,
+ * in `ManagementClient` of `@foxnose/sdk` 0.7.0 and later.
+ */
+export interface PageImageSource {
+  getFilePage(collectionKey: string, resourceKey: string, page: number): Promise<unknown>;
+}
 
 /** Options for {@link FoxNoseFilesLoader}. */
 export interface FoxNoseFilesLoaderInput {
@@ -188,6 +193,11 @@ export class FoxNoseFilesLoader extends BaseDocumentLoader {
       if (mode !== 'page') throw new Error("pageImages needs mode 'page'.");
       if (!fields.collectionKey) throw new Error("pageImages needs 'collectionKey'.");
       if (!fields.managementClient) throw new Error("pageImages needs 'managementClient'.");
+      if (typeof fields.managementClient.getFilePage !== 'function') {
+        throw new Error(
+          "pageImages needs a 'managementClient' with getFilePage (@foxnose/sdk 0.7.0 or later).",
+        );
+      }
     }
     if (!Number.isInteger(batchSize) || batchSize < 1) {
       throw new Error(`batchSize must be an integer >= 1, got ${batchSize}.`);

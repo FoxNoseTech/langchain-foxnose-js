@@ -250,11 +250,15 @@ export function filePages(value: unknown): Array<[number, string]> | null {
   return pages.length > 0 ? pages.sort((a, b) => a[0] - b[0]) : null;
 }
 
-/** A field value as text. A files record's `content` joins its page texts. */
+/**
+ * A field value as text. A files record's `content` joins its page texts; a list
+ * without a valid page is no text at all, never the list's `String()`.
+ */
 function asText(value: unknown, separator: string, pagesField = false): string {
   if (value === null || value === undefined) return '';
   if (typeof value === 'string') return value;
-  const pages = pagesField ? filePages(value) : null;
-  if (pages !== null) return pages.map(([, text]) => text).join(separator);
+  if (pagesField && Array.isArray(value)) {
+    return (filePages(value) ?? []).map(([, text]) => text).join(separator);
+  }
   return String(value);
 }

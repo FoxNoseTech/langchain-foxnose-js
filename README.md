@@ -28,7 +28,7 @@ npm install @foxnose/langchain @foxnose/sdk @langchain/core
 pnpm add @foxnose/langchain @foxnose/sdk @langchain/core
 ```
 
-Requires `@foxnose/sdk` >= 0.8.0 and `@langchain/core` >= 0.3.0.
+Requires `@foxnose/sdk` >= 0.6.1 (0.7.0 or later for page images in `FoxNoseFilesLoader`) and `@langchain/core` >= 0.3.0.
 
 ## Quick Start
 

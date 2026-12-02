@@ -44,11 +44,6 @@ function optional(value: unknown, check: (v: unknown) => boolean): boolean {
   return value === undefined || value === null || check(value);
 }
 
-/** A field that may be absent, but is never `null` when present. */
-function absentOr(value: unknown, check: (v: unknown) => boolean): boolean {
-  return value === undefined || check(value);
-}
-
 function pointerField(pointer: unknown): string {
   if (typeof pointer !== 'string' || !TOP_LEVEL_POINTER.test(pointer)) {
     throw new Malformed();
@@ -114,30 +109,32 @@ function regionOk(value: unknown): boolean {
     isObject(value) &&
     isInt(value.page) &&
     typeof value.reason === 'string' &&
-    absentOr(value.boxes, (b) => Array.isArray(b) && b.every(isBox))
+    Array.isArray(value.boxes) &&
+    value.boxes.every(isBox)
   );
 }
 
 function flagOk(value: unknown): boolean {
+  if (!regionOk(value)) return false;
+  const flag = value as Record<string, unknown>;
   return (
-    regionOk(value) &&
-    optional((value as Record<string, unknown>).scope, (v) => typeof v === 'string') &&
-    absentOr((value as Record<string, unknown>).lines, (l) => Array.isArray(l) && l.every(isInt))
+    (flag.scope === null || typeof flag.scope === 'string') &&
+    Array.isArray(flag.lines) &&
+    flag.lines.every(isInt)
   );
 }
 
 /**
  * Tainted fields of a files record's `data.trust`, and whether it is recognized.
- * `upload`, `reasons`, `redacted` and `unreliable` are always present in the object
- * FoxNose sends; one that is missing makes it malformed.
+ * Every field is always present in the object FoxNose sends (a region's `boxes`; a
+ * flag's `scope` and `lines` too); one that is missing makes it malformed.
  */
 function fileTrustFields(trust: unknown): [string[], boolean] {
   if (!isObject(trust)) throw new Malformed();
   const ok =
     isInt(trust.version) &&
     typeof trust.source === 'string' &&
-    'upload' in trust &&
-    optional(trust.upload, (v) => typeof v === 'string') &&
+    typeof trust.upload === 'string' &&
     typeof trust.verdict === 'string' &&
     typeof trust.processing === 'string' &&
     isStringArray(trust.reasons) &&
@@ -151,28 +148,41 @@ function fileTrustFields(trust: unknown): [string[], boolean] {
   return [fields, trust.version === 1 && trust.source === FILE_TRUST_SOURCE];
 }
 
+const FILE_BLOCK_KEYS = ['uuid', 'processing', 'tainted_paths'];
+const FILE_TRUST_KEYS = ['upload', 'verdict', 'tainted_paths'];
+
+/** The keys the upload pipeline writes; a customer component with only some is not one. */
 function isFileBlock(value: unknown): value is Record<string, unknown> {
-  return isObject(value) && 'uuid' in value && 'processing' in value;
+  return isObject(value) && FILE_BLOCK_KEYS.every((key) => key in value);
+}
+
+/** By its source, or by the keys only a file trust object has, so an unknown source is read. */
+function isFileTrustShaped(value: unknown): boolean {
+  return (
+    isObject(value) &&
+    (value.source === FILE_TRUST_SOURCE || FILE_TRUST_KEYS.every((key) => key in value))
+  );
 }
 
 /**
  * Whether a Flux result is a record of a files collection.
  *
- * The file block's key is the collection's own (`file` by default), so a files record
- * is known by the block's shape (an object with `uuid` and `processing`) or by a
- * `data.trust` with source `end_user_upload`.
+ * A files record is known by its `data.trust` (source `end_user_upload`, or the
+ * `upload`, `verdict` and `tainted_paths` keys), or by its file block: under the
+ * collection's own key (`file` by default), an object with `uuid`, `processing` and
+ * `tainted_paths`.
  */
 export function isFilesRecord(result: unknown): boolean {
   if (!isObject(result) || !isObject(result.data)) return false;
   const data = result.data;
-  if (isObject(data.trust) && data.trust.source === FILE_TRUST_SOURCE) return true;
+  if (isFileTrustShaped(data.trust)) return true;
   return Object.values(data).some(isFileBlock);
 }
 
 /**
  * The file block of a files record's `data`, or `{}` when it has none. The block
- * whose `uuid` is the trust object's `upload` wins; then `file`; then the first
- * object with `uuid` and `processing`.
+ * whose `uuid` is the trust object's `upload` wins; then `file`; then the first file
+ * block (`uuid`, `processing` and `tainted_paths`).
  */
 export function fileBlock(data: Record<string, unknown>): Record<string, unknown> {
   const blocks = Object.entries(data).filter(([, value]) => isFileBlock(value)) as Array<
@@ -236,8 +246,8 @@ export function trustMetadata(
   }
 
   if (wholeRecord) {
-    const everything = [...new Set([...allFields, ...tainted])].sort();
-    return { trust: rawTrust, untrusted: true, untrusted_fields: everything };
+    // every field of data, and none of the paths an unread object lists
+    return { trust: rawTrust, untrusted: true, untrusted_fields: allFields };
   }
   let untrusted: boolean;
   if (files) {

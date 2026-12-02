@@ -31,6 +31,7 @@ const RECORD = {
       original_filename: 'invoice_march.pdf',
       processing: 'agent_ready',
       trust: { verdict: 'suspicious', reasons: ['hidden_text'] },
+      tainted_paths: ['file.original_filename', 'content'],
     },
     content: [
       { page: 2, text: 'Total 40' },
@@ -43,7 +44,7 @@ const RECORD = {
 const STORAGE_ONLY = {
   _sys: { key: 'zip-1' },
   data: {
-    file: { uuid: 'z', processing: 'storage_only' },
+    file: { uuid: 'z', processing: 'storage_only', tainted_paths: [] },
     trust: { ...FILE_TRUST, processing: 'storage_only', tainted_paths: [] },
   },
 };
@@ -301,8 +302,8 @@ describe('FoxNoseFilesLoader', () => {
       data: {
         ...rest,
         scan: file,
-        // a customer component with uuid and processing is not the upload's block
-        avatar: { uuid: 'other', processing: 'x', name: 'Avatar' },
+        // another block with a file block's keys is not the upload's block
+        avatar: { uuid: 'other', processing: 'x', tainted_paths: [], name: 'Avatar' },
         trust: { ...FILE_TRUST, tainted_paths: ['scan.original_filename', 'content'] },
       },
     };
@@ -326,6 +327,10 @@ describe('FoxNoseFilesLoader', () => {
     [{ pageImages: 'link', mode: 'file', collectionKey: 'k', managementClient: {} }, /mode 'page'/],
     [{ pageImages: 'link', managementClient: {} }, /collectionKey/],
     [{ pageImages: 'data', collectionKey: 'k' }, /managementClient/],
+    [
+      { pageImages: 'link', collectionKey: 'k', managementClient: { getFile: () => null } },
+      /getFilePage \(@foxnose\/sdk 0\.7\.0 or later\)/,
+    ],
     [{ batchSize: 0 }, /batchSize/],
     [{ batchSize: 1.5 }, /batchSize/],
     [{ params: { limit: 5 } }, /limit/],
