@@ -92,7 +92,8 @@ function escapeAttribute(value: string): string {
  *
  * With `markUntrusted`, a Document whose `metadata.untrusted` is `true` is wrapped in
  * `<untrusted_content key="..." fields="...">`, and the wrapper's tag is escaped
- * inside every Document's text so no text can open or close it. `key` is
+ * inside its text so the text cannot open or close it. Any other Document's text is
+ * returned as it is. `key` is
  * `metadata.key`: the record key with `includeSysMetadata` on, unless a `data` field
  * named `key` replaced it.
  */
@@ -100,13 +101,10 @@ export function formatDocumentForAgent(
   doc: Document,
   options?: { markUntrusted?: boolean },
 ): string {
-  if (options?.markUntrusted === false) {
+  if (options?.markUntrusted === false || doc.metadata?.untrusted !== true) {
     return doc.pageContent;
   }
   const text = doc.pageContent.replace(TAG_START, '&lt;$1');
-  if (doc.metadata?.untrusted !== true) {
-    return text;
-  }
   const key = escapeAttribute(String(doc.metadata.key ?? ''));
   const fields = Array.isArray(doc.metadata.untrusted_fields) ? doc.metadata.untrusted_fields : [];
   const names = escapeAttribute(fields.map(String).join(','));

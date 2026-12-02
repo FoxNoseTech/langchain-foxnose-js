@@ -7,12 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- **Requires `@foxnose/sdk` ^0.8.0**, up from `^0.6.1`, for `getFilePage` (page images in `FoxNoseFilesLoader`). A caret range does not cross a `0.x` minor, so consumers pinned to `@foxnose/sdk` 0.6 or 0.7 move to 0.8.
+
 ### Added
 
 - **Trust metadata on Documents.** When a record carries trust metadata (its collection's guardrails mode is `provenance` or `screened` and the Flux API's `trust_delivery` is `metadata`, or it is a files record), `FoxNoseRetriever`, `FoxNoseLoader` and `mapResultsToDocuments` add `trust` (the object as delivered), `untrusted_fields` (tainted top-level fields) and `untrusted` (whether `pageContent` is built from a tainted field) to `metadata`. The keys are the same as in the Python package. Trust metadata that is malformed, or of an unknown version or source, makes the whole record untrusted; a files record is always untrusted. Set independently of `includeSysMetadata`; `includeTrustMetadata: false` turns it off.
 - `requireTrustMetadata: true` treats a record without trust metadata as untrusted.
-- **Untrusted marking in the agent tool.** `createFoxNoseTool` wraps each untrusted Document in `<untrusted_content key="..." fields="...">`, escapes that tag inside the text, and adds one sentence to the description telling the model to treat the text as data. `markUntrusted: false` turns this signal off. `formatDocumentForAgent` renders one Document the same way.
-- **`FoxNoseFilesLoader`** for files collections: one Document per page (or per file with `mode: 'file'`) with the page text, verdict, reasons, and the page's redacted and unreliable regions. `pageImages: 'link'` adds a short-lived link to the redacted page image and `pageImages: 'data'` the PNG itself, through a Management client.
+- **Untrusted marking in the agent tool.** `createFoxNoseTool` wraps each untrusted Document in `<untrusted_content key="..." fields="...">`, escapes that tag inside the wrapped text (other Documents are returned unchanged), and adds one sentence to the description telling the model to treat the text as data. `markUntrusted: false` turns this signal off. `formatDocumentForAgent` renders one Document the same way.
+- **`FoxNoseFilesLoader`** for files collections, whatever the collection names its file block: one Document per page (or per file with `mode: 'file'`) with the page text, verdict, reasons, and the page's redacted and unreliable regions. `pageImages: 'link'` adds a short-lived link to the redacted page image and `pageImages: 'data'` the PNG itself, through a Management client.
 - `pageContentField: 'content'` on a files record joins its page texts.
 
 ### Changed

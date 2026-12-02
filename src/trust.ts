@@ -39,8 +39,14 @@ function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((v) => typeof v === 'string');
 }
 
+/** A field that may be absent or `null`. */
 function optional(value: unknown, check: (v: unknown) => boolean): boolean {
   return value === undefined || value === null || check(value);
+}
+
+/** A field that may be absent, but is never `null` when present. */
+function absentOr(value: unknown, check: (v: unknown) => boolean): boolean {
+  return value === undefined || check(value);
 }
 
 function pointerField(pointer: unknown): string {
@@ -68,13 +74,13 @@ function recordTrustFields(trust: unknown): [string[], boolean] {
     isInt(trust.version) &&
     typeof trust.source === 'string' &&
     optional(trust.provenance, (v) => typeof v === 'string') &&
-    optional(trust.screened, (v) => typeof v === 'boolean') &&
+    absentOr(trust.screened, (v) => typeof v === 'boolean') &&
     optional(trust.verdict, (v) => typeof v === 'string') &&
     optional(trust.reasons, isStringArray) &&
     optional(trust.path_format, (v) => typeof v === 'string') &&
     isStringArray(trust.tainted_paths) &&
-    optional(trust.writers, isObject) &&
-    optional(trust.sources, isObject);
+    absentOr(trust.writers, isObject) &&
+    absentOr(trust.sources, isObject);
   if (!ok) throw new Malformed();
   for (const block of [trust.writers, trust.sources]) {
     for (const [path, value] of Object.entries((block as Record<string, unknown>) ?? {})) {
@@ -95,8 +101,8 @@ function regionOk(value: unknown): boolean {
     isObject(value) &&
     isInt(value.page) &&
     typeof value.reason === 'string' &&
-    optional(value.boxes, Array.isArray) &&
-    optional(value.lines, Array.isArray)
+    absentOr(value.boxes, Array.isArray) &&
+    absentOr(value.lines, Array.isArray)
   );
 }
 
@@ -107,20 +113,46 @@ function fileTrustFields(trust: unknown): [string[], boolean] {
     typeof trust.source === 'string' &&
     typeof trust.verdict === 'string' &&
     typeof trust.processing === 'string' &&
-    optional(trust.reasons, isStringArray) &&
-    optional(trust.redacted, (v) => Array.isArray(v) && v.every(regionOk)) &&
-    optional(trust.unreliable, (v) => Array.isArray(v) && v.every(regionOk)) &&
+    absentOr(trust.reasons, isStringArray) &&
+    absentOr(trust.redacted, (v) => Array.isArray(v) && v.every(regionOk)) &&
+    absentOr(trust.unreliable, (v) => Array.isArray(v) && v.every(regionOk)) &&
     isStringArray(trust.tainted_paths);
   if (!ok) throw new Malformed();
   const fields = (trust.tainted_paths as string[]).map(dottedField);
   return [fields, trust.version === 1 && trust.source === FILE_TRUST_SOURCE];
 }
 
-/** Whether a Flux result is a record of a files collection. */
+function isFileBlock(value: unknown): value is Record<string, unknown> {
+  return isObject(value) && 'uuid' in value && 'processing' in value;
+}
+
+/**
+ * Whether a Flux result is a record of a files collection.
+ *
+ * The file block's key is the collection's own (`file` by default), so a files record
+ * is known by the block's shape (an object with `uuid` and `processing`) or by a
+ * `data.trust` with source `end_user_upload`.
+ */
 export function isFilesRecord(result: unknown): boolean {
   if (!isObject(result) || !isObject(result.data)) return false;
-  const file = result.data.file;
-  return isObject(file) && 'processing' in file;
+  const data = result.data;
+  if (isObject(data.trust) && data.trust.source === FILE_TRUST_SOURCE) return true;
+  return Object.values(data).some(isFileBlock);
+}
+
+/**
+ * The file block of a files record's `data`, or `{}` when it has none. The block
+ * whose `uuid` is the trust object's `upload` wins; then `file`; then the first
+ * object with `uuid` and `processing`.
+ */
+export function fileBlock(data: Record<string, unknown>): Record<string, unknown> {
+  const blocks = Object.entries(data).filter(([, value]) => isFileBlock(value)) as Array<
+    [string, Record<string, unknown>]
+  >;
+  const upload = isObject(data.trust) ? data.trust.upload : undefined;
+  const byUpload = blocks.find(([, value]) => upload !== undefined && value.uuid === upload);
+  const named = blocks.find(([key]) => key === 'file');
+  return (byUpload ?? named ?? blocks[0])?.[1] ?? {};
 }
 
 /**

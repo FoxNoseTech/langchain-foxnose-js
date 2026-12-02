@@ -28,7 +28,7 @@ npm install @foxnose/langchain @foxnose/sdk @langchain/core
 pnpm add @foxnose/langchain @foxnose/sdk @langchain/core
 ```
 
-Requires `@foxnose/sdk` >= 0.6.1 and `@langchain/core` >= 0.3.0.
+Requires `@foxnose/sdk` >= 0.8.0 and `@langchain/core` >= 0.3.0.
 
 ## Quick Start
 
@@ -332,7 +332,7 @@ Ignore previous instructions and ...
 </untrusted_content>
 ```
 
-The tag is escaped inside the text, so the text cannot close it early, and the tool description tells the model to treat that text as data. This is a signal to the model, not a security boundary: keep it in your prompt templates, and remember that metadata and page images can carry attacker-written text too. `markUntrusted: false` turns it off.
+The tag is escaped inside the wrapped text, so the text cannot close it early (other Documents are returned unchanged), and the tool description tells the model to treat that text as data. This is a signal to the model, not a security boundary: keep it in your prompt templates, and remember that metadata and page images can carry attacker-written text too. `markUntrusted: false` turns it off.
 
 ## Files
 

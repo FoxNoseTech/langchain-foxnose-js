@@ -108,7 +108,7 @@ describe('FoxNoseFilesLoader', () => {
       throw new DOMException('The operation was aborted.', 'AbortError');
     });
     await expect(dataLoader(fetchImpl as unknown as typeof fetch).load()).rejects.toThrow(
-      /aborted/,
+      /AbortError/,
     );
   });
 
@@ -233,13 +233,40 @@ describe('FoxNoseFilesLoader', () => {
     await expect(dataLoader(fetchImpl as unknown as typeof fetch).load()).rejects.toThrow(message);
   });
 
-  it('a failed fetch is reported', async () => {
-    const fetchImpl = vi.fn(async () => {
-      throw new TypeError('network down');
+  it('a failed fetch is reported without the signed URL', async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      throw new TypeError(`request to ${url} failed`);
     });
-    await expect(dataLoader(fetchImpl as unknown as typeof fetch).load()).rejects.toThrow(
-      /network down/,
-    );
+    const error = await dataLoader(fetchImpl as unknown as typeof fetch)
+      .load()
+      .catch((err: unknown) => err as Error);
+    expect(error.message).toBe('page image download failed (TypeError)');
+    expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain('sig=secret');
+    expect(error.cause).toBeUndefined();
+  });
+
+  it("reads a file block under the collection's own key", async () => {
+    const { file, ...rest } = RECORD.data;
+    const record = {
+      ...RECORD,
+      data: {
+        ...rest,
+        scan: file,
+        // a customer component with uuid and processing is not the upload's block
+        avatar: { uuid: 'other', processing: 'x', name: 'Avatar' },
+        trust: { ...FILE_TRUST, tainted_paths: ['scan.original_filename', 'content'] },
+      },
+    };
+    const docs = await new FoxNoseFilesLoader({
+      client: flux([[record]]),
+      collectionPath: 'a',
+    }).load();
+    expect(docs.map((d) => d.pageContent)).toEqual(['# Invoice', 'Total 40']);
+    expect(docs[0].metadata).toMatchObject({
+      name: 'March invoice',
+      page_count: 2,
+      untrusted_fields: ['content', 'scan'],
+    });
   });
 
   it.each<[Record<string, unknown>, RegExp]>([

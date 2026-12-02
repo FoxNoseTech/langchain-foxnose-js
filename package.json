@@ -62,7 +62,7 @@
   },
   "packageManager": "pnpm@10.29.2",
   "dependencies": {
-    "@foxnose/sdk": "^0.6.1",
+    "@foxnose/sdk": "^0.8.0",
     "zod": "^3.25.76"
   },
   "peerDependencies": {

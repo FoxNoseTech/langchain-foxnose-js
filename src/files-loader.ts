@@ -6,20 +6,18 @@
 
 import { BaseDocumentLoader } from '@langchain/core/document_loaders/base';
 import { Document } from '@langchain/core/documents';
-import type { FluxClient } from '@foxnose/sdk';
+import type { FluxClient, ManagementClient } from '@foxnose/sdk';
 
 import { filePages } from './document-mapper.js';
 import { extractCursor } from './loader.js';
-import { isFilesRecord, trustMetadata } from './trust.js';
+import { fileBlock, isFilesRecord, trustMetadata } from './trust.js';
 
 export const PAGE_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 export const PAGE_IMAGE_TIMEOUT_MS = 30_000;
 const OWNED_PARAMS = ['limit', 'next', 'cursor'];
 
 /** The part of the Management client the loader uses for page images. */
-export interface PageImageSource {
-  getFilePage(collectionKey: string, resourceKey: string, page: number): Promise<unknown>;
-}
+export type PageImageSource = Pick<ManagementClient, 'getFilePage'>;
 
 /** Options for {@link FoxNoseFilesLoader}. */
 export interface FoxNoseFilesLoaderInput {
@@ -72,7 +70,10 @@ async function downloadPng(fetchImpl: typeof fetch, url: string): Promise<Uint8A
     try {
       response = await fetchImpl(url, { redirect: 'manual', signal: controller.signal });
     } catch (err) {
-      throw new Error(`page image download failed: ${err instanceof Error ? err.message : err}`);
+      // A fetch error may quote the signed URL, so neither the message nor the cause
+      // carries it; only the error's name is kept.
+      const name = err instanceof Error ? err.name : typeof err;
+      throw new Error(`page image download failed (${name})`);
     }
     if (response.status < 200 || response.status >= 300) {
       await response.body?.cancel().catch(() => undefined);
@@ -242,7 +243,7 @@ export class FoxNoseFilesLoader extends BaseDocumentLoader {
     const pages = filePages(data.content);
     if (!pages || pages.length === 0) return [];
     const sys = isObject(record._sys) ? record._sys : {};
-    const file = data.file as Record<string, unknown>;
+    const file = fileBlock(data);
     const trust = trustMetadata(record, null) ?? { trust: null, untrusted_fields: [] };
     const raw = isObject(data.trust) ? data.trust : {};
     const fileTrust = isObject(file.trust) ? file.trust : {};
@@ -259,7 +260,7 @@ export class FoxNoseFilesLoader extends BaseDocumentLoader {
       mime_type: file.mime_type ?? null,
       name: file.name ?? null,
       original_filename: file.original_filename ?? null,
-      processing: file.processing ?? null,
+      processing: file.processing ?? raw.processing ?? null,
       verdict: raw.verdict ?? fileTrust.verdict ?? null,
       reasons: raw.reasons ?? fileTrust.reasons ?? [],
       trust: trust.trust,

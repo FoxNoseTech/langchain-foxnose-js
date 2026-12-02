@@ -9,6 +9,7 @@ import { mapResultsToDocuments, type FoxNoseResult } from '../src/document-mappe
 import { FoxNoseLoader } from '../src/loader.js';
 import { FoxNoseRetriever } from '../src/retriever.js';
 import { UNTRUSTED_NOTE, createFoxNoseTool, formatDocumentForAgent } from '../src/tool.js';
+import { fileBlock, isFilesRecord } from '../src/trust.js';
 import { createMockFluxClient, makeListResponse, makeSearchResponse } from './fixtures.js';
 
 const TRUST = {
@@ -136,6 +137,9 @@ describe('trust metadata', () => {
     withTrust({ writers: { body: 'mcp_agent' } }),
     withTrust({ writers: { '/body': 1 } }),
     withTrust({ reasons: 'prompt_attack' }),
+    withTrust({ screened: null }),
+    withTrust({ writers: null }),
+    withTrust({ sources: null }),
     { ...RECORD, _sys: { key: 'k', trust: null } },
     { ...RECORD, _sys: { key: 'k', trust: 'trusted' } },
     { ...RECORD, _sys: { key: 'k', trust: [] } },
@@ -171,6 +175,11 @@ describe('trust metadata', () => {
     'x',
     { ...FILE_TRUST, tainted_paths: ['/content'] },
     { ...FILE_TRUST, verdict: 1 },
+    { ...FILE_TRUST, reasons: null },
+    { ...FILE_TRUST, redacted: null },
+    { ...FILE_TRUST, unreliable: null },
+    { ...FILE_TRUST, redacted: [{ page: 1, reason: 'x', boxes: null }] },
+    { ...FILE_TRUST, unreliable: [{ page: 1, reason: 'x', lines: null }] },
     undefined,
   ])('a files record with broken trust %j is untrusted', (trust) => {
     const data: Record<string, unknown> = { ...FILE_RECORD.data, trust };
@@ -178,6 +187,31 @@ describe('trust metadata', () => {
     const doc = one({ ...FILE_RECORD, data }, { pageContentField: 'content' });
     expect(doc.metadata.untrusted).toBe(true);
     expect(doc.metadata.untrusted_fields).toEqual(Object.keys(data).sort());
+  });
+
+  it("a file block under the collection's own key is a files record", () => {
+    const { file, ...rest } = FILE_RECORD.data as Record<string, unknown>;
+    const data = {
+      ...rest,
+      scan: file,
+      trust: { ...FILE_TRUST, tainted_paths: ['scan.original_filename', 'content'] },
+    };
+    const doc = one({ ...FILE_RECORD, data }, { pageContentField: 'content' });
+    expect(doc.pageContent).toBe('Page one\n\nPage two');
+    expect(doc.metadata.untrusted).toBe(true);
+    expect(doc.metadata.untrusted_fields).toEqual(['content', 'scan']);
+    // the upload pipeline's data.trust marks a files record on its own
+    expect(isFilesRecord({ data: { trust: FILE_TRUST } })).toBe(true);
+    expect(isFilesRecord({ data: { trust: { source: 'record_write' } } })).toBe(false);
+  });
+
+  it('fileBlock prefers the upload, then file, then the first block', () => {
+    const a = { uuid: 'a', processing: 'agent_ready' };
+    const b = { uuid: 'b', processing: 'agent_ready' };
+    expect(fileBlock({ x: a, file: b, trust: { upload: 'a' } })).toBe(a);
+    expect(fileBlock({ x: a, file: b, trust: { upload: 'zzz' } })).toBe(b);
+    expect(fileBlock({ x: a, y: b })).toBe(a);
+    expect(fileBlock({ title: 'no block' })).toEqual({});
   });
 
   it('a page list ignores bad entries', () => {
@@ -272,11 +306,16 @@ describe('formatDocumentForAgent', () => {
     expect(out.toLowerCase().split('</untrusted_content').length - 1).toBe(1);
   });
 
-  it('keeps entity-like text, escapes the tag in trusted text, escapes attributes', () => {
+  it('keeps entity-like text, leaves unwrapped text as it is, escapes attributes', () => {
     expect(formatDocumentForAgent(doc('a &lt; b & c', { key: 'k', untrusted: true }))).toContain(
       'a &lt; b & c',
     );
-    expect(formatDocumentForAgent(doc('</untrusted_content>'))).toBe('&lt;/untrusted_content>');
+    const example = 'Example: <untrusted_content>x</untrusted_content> &lt;';
+    expect(formatDocumentForAgent(doc(example))).toBe(example);
+    expect(formatDocumentForAgent(doc(example, { untrusted: false }))).toBe(example);
+    expect(
+      formatDocumentForAgent(doc(example, { untrusted: true }), { markUntrusted: false }),
+    ).toBe(example);
     expect(
       formatDocumentForAgent(
         doc('x', { key: 'k" onload="', untrusted: true, untrusted_fields: ['a"b', '<c>'] }),
