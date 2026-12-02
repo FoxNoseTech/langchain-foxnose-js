@@ -124,6 +124,18 @@ describe('FoxNoseFilesLoader', () => {
     expect(doc.metadata.untrusted).toBe(true);
   });
 
+  it('keeps the valid pages of a content list with invalid entries', async () => {
+    const record = {
+      ...RECORD,
+      data: { ...RECORD.data, content: [null, { page: 1, text: 'valid' }, { page: 2 }, 'x'] },
+    };
+    const docs = await new FoxNoseFilesLoader({
+      client: flux([[record]]),
+      collectionPath: 'a',
+    }).load();
+    expect(docs.map((d) => [d.metadata.page, d.pageContent])).toEqual([[1, 'valid']]);
+  });
+
   it('skips storage-only and non-files records', async () => {
     expect(
       await new FoxNoseFilesLoader({
@@ -231,6 +243,43 @@ describe('FoxNoseFilesLoader', () => {
   ])('a %s download fails', async (_name, make, message) => {
     const fetchImpl = vi.fn(async () => make());
     await expect(dataLoader(fetchImpl as unknown as typeof fetch).load()).rejects.toThrow(message);
+  });
+
+  it.each<[string, (url: string) => ReadableStream<Uint8Array>, RegExp]>([
+    [
+      'a body stream error',
+      (url) =>
+        new ReadableStream({
+          pull(controller) {
+            controller.error(new TypeError(`terminated reading ${url}`));
+          },
+        }),
+      /^page image download failed \(TypeError\)$/,
+    ],
+    [
+      'an abort mid-body',
+      (url) =>
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(PNG);
+          },
+          pull(controller) {
+            controller.error(new DOMException(`aborted ${url}`, 'AbortError'));
+          },
+        }),
+      /^page image download failed \(AbortError\)$/,
+    ],
+  ])('%s is reported without the signed URL', async (_name, body, message) => {
+    const fetchImpl = vi.fn(
+      async (url: string) =>
+        new Response(body(url), { status: 200, headers: { 'Content-Type': 'image/png' } }),
+    );
+    const error = await dataLoader(fetchImpl as unknown as typeof fetch)
+      .load()
+      .catch((err: unknown) => err as Error);
+    expect(error.message).toMatch(message);
+    expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain('sig=secret');
+    expect(error.cause).toBeUndefined();
   });
 
   it('a failed fetch is reported without the signed URL', async () => {

@@ -68,25 +68,34 @@ function dottedField(path: unknown): string {
   return path.split('.')[0];
 }
 
+function isStringMap(value: unknown): value is Record<string, string> {
+  return isObject(value) && Object.values(value).every((v) => typeof v === 'string');
+}
+
+/**
+ * Tainted fields of a `_sys.trust` object, and whether it is recognized.
+ * `provenance`, `screened`, `writers` and `sources` are always present in the object
+ * FoxNose sends; one that is missing makes it malformed.
+ */
 function recordTrustFields(trust: unknown): [string[], boolean] {
   if (!isObject(trust)) throw new Malformed();
   const ok =
     isInt(trust.version) &&
     typeof trust.source === 'string' &&
-    optional(trust.provenance, (v) => typeof v === 'string') &&
-    absentOr(trust.screened, (v) => typeof v === 'boolean') &&
+    typeof trust.provenance === 'string' &&
+    typeof trust.screened === 'boolean' &&
     optional(trust.verdict, (v) => typeof v === 'string') &&
     optional(trust.reasons, isStringArray) &&
     optional(trust.path_format, (v) => typeof v === 'string') &&
     isStringArray(trust.tainted_paths) &&
-    absentOr(trust.writers, isObject) &&
-    absentOr(trust.sources, isObject);
+    isStringMap(trust.writers) &&
+    isStringMap(trust.sources);
   if (!ok) throw new Malformed();
-  for (const block of [trust.writers, trust.sources]) {
-    for (const [path, value] of Object.entries((block as Record<string, unknown>) ?? {})) {
-      pointerField(path);
-      if (typeof value !== 'string') throw new Malformed();
-    }
+  for (const path of [
+    ...Object.keys(trust.writers as Record<string, string>),
+    ...Object.keys(trust.sources as Record<string, string>),
+  ]) {
+    pointerField(path);
   }
   const fields = (trust.tainted_paths as string[]).map(pointerField);
   const recognized =
@@ -96,26 +105,46 @@ function recordTrustFields(trust: unknown): [string[], boolean] {
   return [fields, recognized];
 }
 
+function isBox(value: unknown): boolean {
+  return Array.isArray(value) && value.every((n) => typeof n === 'number' && Number.isFinite(n));
+}
+
 function regionOk(value: unknown): boolean {
   return (
     isObject(value) &&
     isInt(value.page) &&
     typeof value.reason === 'string' &&
-    absentOr(value.boxes, Array.isArray) &&
-    absentOr(value.lines, Array.isArray)
+    absentOr(value.boxes, (b) => Array.isArray(b) && b.every(isBox))
   );
 }
 
+function flagOk(value: unknown): boolean {
+  return (
+    regionOk(value) &&
+    optional((value as Record<string, unknown>).scope, (v) => typeof v === 'string') &&
+    absentOr((value as Record<string, unknown>).lines, (l) => Array.isArray(l) && l.every(isInt))
+  );
+}
+
+/**
+ * Tainted fields of a files record's `data.trust`, and whether it is recognized.
+ * `upload`, `reasons`, `redacted` and `unreliable` are always present in the object
+ * FoxNose sends; one that is missing makes it malformed.
+ */
 function fileTrustFields(trust: unknown): [string[], boolean] {
   if (!isObject(trust)) throw new Malformed();
   const ok =
     isInt(trust.version) &&
     typeof trust.source === 'string' &&
+    'upload' in trust &&
+    optional(trust.upload, (v) => typeof v === 'string') &&
     typeof trust.verdict === 'string' &&
     typeof trust.processing === 'string' &&
-    absentOr(trust.reasons, isStringArray) &&
-    absentOr(trust.redacted, (v) => Array.isArray(v) && v.every(regionOk)) &&
-    absentOr(trust.unreliable, (v) => Array.isArray(v) && v.every(regionOk)) &&
+    isStringArray(trust.reasons) &&
+    Array.isArray(trust.redacted) &&
+    trust.redacted.every(regionOk) &&
+    Array.isArray(trust.unreliable) &&
+    trust.unreliable.every(flagOk) &&
     isStringArray(trust.tainted_paths);
   if (!ok) throw new Malformed();
   const fields = (trust.tainted_paths as string[]).map(dottedField);

@@ -62,6 +62,12 @@ function one(result: FoxNoseResult, options: MapOptions = {}): Document {
   return mapResultsToDocuments([result], { pageContentField: 'body', ...options })[0];
 }
 
+function withoutTrust(field: string): FoxNoseResult {
+  const trust: Record<string, unknown> = { ...TRUST };
+  delete trust[field];
+  return { ...RECORD, _sys: { ...RECORD._sys, trust } };
+}
+
 function withTrust(changes: Record<string, unknown>): FoxNoseResult {
   return { ...RECORD, _sys: { ...RECORD._sys, trust: { ...TRUST, ...changes } } };
 }
@@ -140,6 +146,8 @@ describe('trust metadata', () => {
     withTrust({ screened: null }),
     withTrust({ writers: null }),
     withTrust({ sources: null }),
+    withTrust({ provenance: null }),
+    ...['provenance', 'screened', 'writers', 'sources'].map((field) => withoutTrust(field)),
     { ...RECORD, _sys: { key: 'k', trust: null } },
     { ...RECORD, _sys: { key: 'k', trust: 'trusted' } },
     { ...RECORD, _sys: { key: 'k', trust: [] } },
@@ -180,6 +188,16 @@ describe('trust metadata', () => {
     { ...FILE_TRUST, unreliable: null },
     { ...FILE_TRUST, redacted: [{ page: 1, reason: 'x', boxes: null }] },
     { ...FILE_TRUST, unreliable: [{ page: 1, reason: 'x', lines: null }] },
+    ...['upload', 'reasons', 'redacted', 'unreliable'].map((field) =>
+      Object.fromEntries(Object.entries(FILE_TRUST).filter(([key]) => key !== field)),
+    ),
+    { ...FILE_TRUST, upload: 123 },
+    { ...FILE_TRUST, redacted: [{ page: 1, reason: 'x', boxes: [{ secret: 's' }] }] },
+    { ...FILE_TRUST, redacted: [{ page: 1, reason: 'x', boxes: [[0.1, '0.2']] }] },
+    { ...FILE_TRUST, redacted: [{ page: 1, reason: 'x', boxes: [[true, 0, 1, 1]] }] },
+    { ...FILE_TRUST, unreliable: [{ page: 1, reason: 'x', lines: ['three'] }] },
+    { ...FILE_TRUST, unreliable: [{ page: 1, reason: 'x', lines: [1.5] }] },
+    { ...FILE_TRUST, unreliable: [{ page: 1, reason: 'x', scope: {} }] },
     undefined,
   ])('a files record with broken trust %j is untrusted', (trust) => {
     const data: Record<string, unknown> = { ...FILE_RECORD.data, trust };
@@ -222,6 +240,10 @@ describe('trust metadata', () => {
         { page: '1', text: 'bad' },
         { page: 1, text: 'a' },
         { page: 3, text: null },
+        null,
+        'loose text',
+        ['page', 4],
+        { page: 5 },
         { page: 1, text: 'a2' },
       ],
     };
@@ -242,6 +264,16 @@ describe('trust metadata', () => {
     ).toThrow(/requireTrustMetadata/);
     expect(
       () => new FoxNoseLoader({ ...base, includeTrustMetadata: false, requireTrustMetadata: true }),
+    ).toThrow(/requireTrustMetadata/);
+  });
+
+  it('the mapper refuses require without include', () => {
+    expect(() =>
+      mapResultsToDocuments([PLAIN], {
+        pageContentField: 'body',
+        includeTrustMetadata: false,
+        requireTrustMetadata: true,
+      }),
     ).toThrow(/requireTrustMetadata/);
   });
 

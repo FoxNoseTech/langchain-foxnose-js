@@ -88,6 +88,7 @@ export interface DocumentMapperOptions {
  * @returns An array of `Document` instances.
  *
  * @throws {TypeError} If a custom `pageContentMapper` throws.
+ * @throws {Error} If `requireTrustMetadata` is on and `includeTrustMetadata` is off.
  *
  * @example
  * ```ts
@@ -98,6 +99,9 @@ export function mapResultsToDocuments(
   results: FoxNoseResult[],
   options: DocumentMapperOptions,
 ): Document[] {
+  if (options.requireTrustMetadata === true && options.includeTrustMetadata === false) {
+    throw new Error("'requireTrustMetadata: true' needs 'includeTrustMetadata' left on.");
+  }
   return results.map((result) => {
     const pageContent = extractPageContent(result, options);
     const metadata = extractMetadata(result, options);
@@ -228,19 +232,19 @@ function getContentFields(
 }
 
 /**
- * The pages of a files record's `content`: `[page, text]` sorted by page. Entries
- * without an integer `page` and a string `text` are left out; repeated page numbers
- * keep their order. `null` when `value` is not a list of pages or holds no valid page.
+ * The pages of a files record's `content`: `[page, text]` sorted by page. Entries that
+ * are not an object with an integer `page` and a string `text` are left out, and the
+ * valid ones kept; repeated page numbers keep their order. `null` when `value` is not
+ * a list or holds no valid page.
  */
 export function filePages(value: unknown): Array<[number, string]> | null {
-  if (!Array.isArray(value) || value.length === 0) return null;
-  if (!value.every((item) => item !== null && typeof item === 'object' && 'text' in item)) {
-    return null;
-  }
+  if (!Array.isArray(value)) return null;
   const pages: Array<[number, string]> = [];
-  for (const item of value as Array<Record<string, unknown>>) {
-    if (Number.isSafeInteger(item.page) && typeof item.text === 'string') {
-      pages.push([item.page as number, item.text]);
+  for (const item of value as unknown[]) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+    const entry = item as Record<string, unknown>;
+    if (Number.isSafeInteger(entry.page) && typeof entry.text === 'string') {
+      pages.push([entry.page as number, entry.text]);
     }
   }
   return pages.length > 0 ? pages.sort((a, b) => a[0] - b[0]) : null;

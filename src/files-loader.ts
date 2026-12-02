@@ -62,52 +62,61 @@ function mediaType(contentType: string | null): string {
   return (contentType ?? '').split(';', 1)[0].trim().toLowerCase();
 }
 
+/** A download failure whose message is ours and holds no URL. */
+class PageImageError extends Error {}
+
 async function downloadPng(fetchImpl: typeof fetch, url: string): Promise<Uint8Array> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PAGE_IMAGE_TIMEOUT_MS);
   try {
-    let response: Response;
-    try {
-      response = await fetchImpl(url, { redirect: 'manual', signal: controller.signal });
-    } catch (err) {
-      // A fetch error may quote the signed URL, so neither the message nor the cause
-      // carries it; only the error's name is kept.
-      const name = err instanceof Error ? err.name : typeof err;
-      throw new Error(`page image download failed (${name})`);
-    }
-    if (response.status < 200 || response.status >= 300) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new Error(`page image download failed with HTTP ${response.status}`);
-    }
-    if (mediaType(response.headers.get('content-type')) !== 'image/png') {
-      await response.body?.cancel().catch(() => undefined);
-      throw new Error('page image download did not return image/png');
-    }
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    const reader = response.body?.getReader();
-    if (reader) {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > PAGE_IMAGE_MAX_BYTES) {
-          await reader.cancel().catch(() => undefined);
-          throw new Error(`page image is larger than ${PAGE_IMAGE_MAX_BYTES} bytes`);
-        }
-        chunks.push(value);
-      }
-    }
-    const body = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-      body.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return body;
+    return await fetchPng(fetchImpl, url, controller.signal);
+  } catch (err) {
+    if (err instanceof PageImageError) throw err;
+    // A fetch or stream error may quote the signed URL, so neither the message nor
+    // the cause carries it; only the error's name is kept.
+    const name = err instanceof Error ? err.name : typeof err;
+    throw new PageImageError(`page image download failed (${name})`);
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchPng(
+  fetchImpl: typeof fetch,
+  url: string,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  const response = await fetchImpl(url, { redirect: 'manual', signal });
+  if (response.status < 200 || response.status >= 300) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new PageImageError(`page image download failed with HTTP ${response.status}`);
+  }
+  if (mediaType(response.headers.get('content-type')) !== 'image/png') {
+    await response.body?.cancel().catch(() => undefined);
+    throw new PageImageError('page image download did not return image/png');
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = response.body?.getReader();
+  if (reader) {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > PAGE_IMAGE_MAX_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new PageImageError(`page image is larger than ${PAGE_IMAGE_MAX_BYTES} bytes`);
+      }
+      chunks.push(value);
+    }
+  }
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
 }
 
 function imageLink(download: unknown): { url: string; expiresAt: string | null } {
