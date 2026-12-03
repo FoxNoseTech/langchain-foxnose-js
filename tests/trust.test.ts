@@ -365,10 +365,22 @@ describe('trust metadata', () => {
   it.each(['recored', '', 'RECORDED'])('an unknown provenance %j is not recognized', (p) => {
     const record = withTrust({ provenance: p });
     expect(one(record).metadata.untrusted_fields).toEqual(Object.keys(record.data!).sort());
-    for (const known of ['recorded', 'unknown']) {
-      const ok = withTrust({ provenance: known });
-      expect(one(ok).metadata.untrusted_fields).not.toEqual(Object.keys(ok.data!).sort());
-    }
+    expect(one(withTrust({ provenance: 'recorded' })).metadata.untrusted_fields).toEqual(['body']);
+    const empty = withTrust({ provenance: 'unknown', tainted_paths: [], writers: {}, sources: {} });
+    expect(one(empty).metadata.untrusted_fields).toEqual([]);
+  });
+
+  it.each([
+    {},
+    { writers: {}, sources: {} },
+    { tainted_paths: [], sources: {} },
+    { tainted_paths: [], writers: {}, sources: { '/body': 'x' } },
+  ])('unknown provenance with paths %j is malformed', (changes) => {
+    // core lists no paths, writers or sources when the writers were not recorded
+    const record = withTrust({ provenance: 'unknown', ...changes });
+    const doc = one(record);
+    expect(doc.metadata.untrusted).toBe(true);
+    expect(doc.metadata.untrusted_fields).toEqual(Object.keys(record.data!).sort());
   });
 
   it('unrecognized trust lists only the real data fields', () => {
@@ -690,18 +702,34 @@ describe('review follow-ups', () => {
     expect(doc.metadata.untrusted_fields).toEqual(Object.keys(FILE_RECORD.data!).sort());
   });
 
-  it.each(['absent', null, 'trusted'])(
-    'a storage-only file block without its trust (%j) is untrusted',
-    (trust) => {
-      // A storage-only block has no tainted_paths; under `file` it is still a file
-      // block, so a missing or unreadable data.trust fails closed.
-      const data: Record<string, unknown> = {
-        file: { uuid: 'z', processing: 'storage_only', original_filename: 'x.pdf' },
-        label: 'x',
-      };
-      if (trust !== 'absent') data.trust = trust;
-      const doc = one({ _sys: { key: 'k' }, data }, { pageContentMapper: () => 'x' });
-      expect(doc.metadata.untrusted).toBe(true);
+  it.each(
+    ['absent', null, 'trusted'].flatMap((trust) =>
+      ['z', null, 123, '', 'absent'].map((uuid) => [trust, uuid] as const),
+    ),
+  )('a storage-only file block without its trust (%j, uuid %j) is untrusted', (trust, uuid) => {
+    // A storage-only block has no tainted_paths; under `file` it is still a file
+    // block, whatever its uuid, so a missing or unreadable data.trust (or uuid) fails
+    // closed.
+    const block: Record<string, unknown> = { processing: 'storage_only', original_filename: 'x' };
+    if (uuid !== 'absent') block.uuid = uuid;
+    const data: Record<string, unknown> = { file: block, label: 'x' };
+    if (trust !== 'absent') data.trust = trust;
+    expect(isFilesRecord({ data })).toBe(true);
+    const doc = one({ _sys: { key: 'k' }, data }, { pageContentMapper: () => 'x' });
+    expect(doc.metadata.untrusted).toBe(true);
+    expect(doc.metadata.untrusted_fields).toEqual(Object.keys(data).sort());
+    // another key still needs uuid, processing and tainted_paths
+    expect(isFilesRecord({ data: { asset: block, label: 'x' } })).toBe(false);
+  });
+
+  it.each([null, 123, '', 'absent'])(
+    'a default file block with uuid %j leaves upload unbound',
+    (uuid) => {
+      const file: Record<string, unknown> = { ...(FILE_RECORD.data!.file as object) };
+      if (uuid === 'absent') delete file.uuid;
+      else file.uuid = uuid;
+      const data = { ...FILE_RECORD.data, file };
+      const doc = one({ ...FILE_RECORD, data }, { pageContentField: 'content' });
       expect(doc.metadata.untrusted_fields).toEqual(Object.keys(data).sort());
     },
   );

@@ -103,7 +103,9 @@ function recordTrustFields(trust: unknown): [string[], boolean] {
     (trust.screened === true && trust.verdict === undefined) ||
     writers.length !== tainted.size ||
     !writers.every((path) => tainted.has(path)) ||
-    !Object.keys(trust.sources as Record<string, string>).every((path) => tainted.has(path))
+    !Object.keys(trust.sources as Record<string, string>).every((path) => tainted.has(path)) ||
+    // writers not recorded: no path is known to be tainted (nor, so, a writer or source)
+    (trust.provenance === 'unknown' && tainted.size > 0)
   ) {
     throw new Malformed();
   }
@@ -185,17 +187,17 @@ function fileTrustFields(trust: unknown): [string[], boolean] {
 }
 
 /**
- * A file block on its own: `file` (the default key) with `uuid` and `processing`,
- * which a storage-only block also has, or one under any key with the `tainted_paths`
+ * A file block on its own: `file` (the default key) with `processing`, which a
+ * storage-only block also has (a missing `uuid` then leaves `upload` unbound:
+ * malformed, not skipped), or one under any key with the `uuid` and `tainted_paths`
  * an agent-ready block adds. A customer component elsewhere with only `uuid` and
  * `processing` is not a file block.
  */
 function isFileBlock(key: string, value: unknown): value is Record<string, unknown> {
   return (
     isObject(value) &&
-    'uuid' in value &&
     'processing' in value &&
-    (key === DEFAULT_FILE_BLOCK_KEY || 'tainted_paths' in value)
+    (key === DEFAULT_FILE_BLOCK_KEY || ('uuid' in value && 'tainted_paths' in value))
   );
 }
 
@@ -224,7 +226,7 @@ function boundBlock(data: Record<string, unknown>): Record<string, unknown> | un
  * Whether a Flux result is a record of a files collection.
  *
  * A files record is known by a `data.trust` with source `end_user_upload`, or by its
- * file block: `file` with `uuid` and `processing`, an object under another key with
+ * file block: `file` with `processing`, an object under another key with
  * `uuid`, `processing` and `tainted_paths`, or an object with `processing` whose
  * `uuid` is `data.trust.upload`. A customer field named `trust` alone does not make
  * one.
