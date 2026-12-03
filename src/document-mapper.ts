@@ -14,6 +14,8 @@
 
 import { Document } from '@langchain/core/documents';
 
+import { isFilesRecord, trustMetadata } from './trust.js';
+
 /**
  * A raw FoxNose result object as returned by the Flux API.
  *
@@ -60,6 +62,20 @@ export interface DocumentMapperOptions {
    * @default true
    */
   readonly includeSysMetadata?: boolean;
+  /**
+   * Whether to add `trust`, `untrusted` and `untrusted_fields` to the metadata of a
+   * record that carries trust metadata (guardrails in `provenance` or `screened` mode
+   * and the Flux API's `trust_delivery` at `metadata`, or a files record).
+   * Independent of `includeSysMetadata`.
+   * @default true
+   */
+  readonly includeTrustMetadata?: boolean;
+  /**
+   * Treat a record without trust metadata as untrusted. Use it when the collection's
+   * guardrails or the API's `trust_delivery` may be off.
+   * @default false
+   */
+  readonly requireTrustMetadata?: boolean;
 }
 
 /**
@@ -72,6 +88,7 @@ export interface DocumentMapperOptions {
  * @returns An array of `Document` instances.
  *
  * @throws {TypeError} If a custom `pageContentMapper` throws.
+ * @throws {Error} If `requireTrustMetadata` is on and `includeTrustMetadata` is off.
  *
  * @example
  * ```ts
@@ -82,9 +99,22 @@ export function mapResultsToDocuments(
   results: FoxNoseResult[],
   options: DocumentMapperOptions,
 ): Document[] {
+  if (options.requireTrustMetadata === true && options.includeTrustMetadata === false) {
+    throw new Error("'requireTrustMetadata: true' needs 'includeTrustMetadata' left on.");
+  }
   return results.map((result) => {
     const pageContent = extractPageContent(result, options);
     const metadata = extractMetadata(result, options);
+    if (options.includeTrustMetadata ?? true) {
+      const contentFields =
+        options.pageContentMapper !== undefined
+          ? null
+          : [...getContentFields(options.pageContentField, options.pageContentFields, undefined)];
+      const trust = trustMetadata(result, contentFields, options.requireTrustMetadata ?? false);
+      if (trust !== null) {
+        Object.assign(metadata, trust);
+      }
+    }
     return new Document({ pageContent, metadata });
   });
 }
@@ -97,8 +127,12 @@ export function mapResultsToDocuments(
  * Extract `pageContent` from a single result based on the configured strategy.
  */
 function extractPageContent(result: FoxNoseResult, options: DocumentMapperOptions): string {
-  const { pageContentMapper, pageContentField, pageContentFields, pageContentSeparator = '\n\n' } =
-    options;
+  const {
+    pageContentMapper,
+    pageContentField,
+    pageContentFields,
+    pageContentSeparator = '\n\n',
+  } = options;
 
   // Strategy 1: custom mapper
   if (pageContentMapper !== undefined) {
@@ -106,12 +140,12 @@ function extractPageContent(result: FoxNoseResult, options: DocumentMapperOption
   }
 
   const data = result.data ?? {};
+  // Only a files record's `content` is a list of pages to join.
+  const pagesField = isFilesRecord(result) ? 'content' : undefined;
 
   // Strategy 2: single field
   if (pageContentField !== undefined) {
-    const value = data[pageContentField];
-    if (value === null || value === undefined) return '';
-    return typeof value === 'string' ? value : String(value);
+    return asText(data[pageContentField], pageContentSeparator, pageContentField === pagesField);
   }
 
   // Strategy 3: multiple fields concatenated
@@ -120,7 +154,7 @@ function extractPageContent(result: FoxNoseResult, options: DocumentMapperOption
     for (const field of pageContentFields) {
       const value = data[field];
       if (value !== null && value !== undefined) {
-        parts.push(typeof value === 'string' ? value : String(value));
+        parts.push(asText(value, pageContentSeparator, field === pagesField));
       }
     }
     return parts.join(pageContentSeparator);
@@ -195,4 +229,36 @@ function getContentFields(
   if (pageContentField !== undefined) return new Set([pageContentField]);
   if (pageContentFields !== undefined) return new Set(pageContentFields);
   return new Set();
+}
+
+/**
+ * The pages of a files record's `content`: `[page, text]` sorted by page. Entries that
+ * are not an object with an integer `page` and a string `text` are left out, and the
+ * valid ones kept; repeated page numbers keep their order. `null` when `value` is not
+ * a list or holds no valid page.
+ */
+export function filePages(value: unknown): Array<[number, string]> | null {
+  if (!Array.isArray(value)) return null;
+  const pages: Array<[number, string]> = [];
+  for (const item of value as unknown[]) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
+    const entry = item as Record<string, unknown>;
+    if (Number.isSafeInteger(entry.page) && typeof entry.text === 'string') {
+      pages.push([entry.page as number, entry.text]);
+    }
+  }
+  return pages.length > 0 ? pages.sort((a, b) => a[0] - b[0]) : null;
+}
+
+/**
+ * A field value as text. A files record's `content` joins its page texts; a list
+ * without a valid page is no text at all, never the list's `String()`.
+ */
+function asText(value: unknown, separator: string, pagesField = false): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (pagesField && Array.isArray(value)) {
+    return (filePages(value) ?? []).map(([, text]) => text).join(separator);
+  }
+  return String(value);
 }

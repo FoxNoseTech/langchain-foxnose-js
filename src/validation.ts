@@ -20,6 +20,8 @@ export interface ContentMappingConfig {
   pageContentMapper?: (result: FoxNoseResult) => string;
   metadataFields?: string[];
   excludeMetadataFields?: string[];
+  includeTrustMetadata?: boolean;
+  requireTrustMetadata?: boolean;
 }
 
 /** FoxNose path fields — exactly one must be provided. */
@@ -148,6 +150,9 @@ export function validateContentMapping(config: ContentMappingConfig): void {
  * @throws {Error} If both `metadataFields` and `excludeMetadataFields` are set.
  */
 export function validateMetadataFields(config: ContentMappingConfig): void {
+  if (config.requireTrustMetadata === true && config.includeTrustMetadata === false) {
+    throw new Error("'requireTrustMetadata: true' needs 'includeTrustMetadata' left on.");
+  }
   if (config.metadataFields !== undefined && config.excludeMetadataFields !== undefined) {
     throw new Error(
       "'metadataFields' and 'excludeMetadataFields' are mutually exclusive. Set only one.",

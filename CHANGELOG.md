@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Trust metadata on Documents.** When a record carries trust metadata (its collection's guardrails mode is `provenance` or `screened` and the Flux API's `trust_delivery` is `metadata`, or it is a files record), `FoxNoseRetriever`, `FoxNoseLoader` and `mapResultsToDocuments` add `trust` (the object as delivered; a files record's `data.trust`), `untrusted_fields` (tainted top-level fields) and `untrusted` (whether `pageContent` is built from a tainted field) to `metadata`. The keys are the same as in the Python package. Trust metadata that is malformed, lacks a field FoxNose always sends, or is of an unknown version, source, provenance or verdict (or file processing), whose `verdict`, `reasons`, `screened`, `writers` and `sources` disagree, that lists paths with `provenance` `unknown`, or whose `upload` is not the `uuid` of a file block in the record (or whose `processing` is `agent_ready` when that block's is not, or the reverse), makes the whole record untrusted (`untrusted_fields` then lists every field of `data`); a files record is always untrusted. Set independently of `includeSysMetadata`; `includeTrustMetadata: false` turns it off.
+- `requireTrustMetadata: true` treats a record without trust metadata as untrusted; with `includeTrustMetadata: false` it throws.
+- **Untrusted marking in the agent tool.** `createFoxNoseTool` wraps each untrusted Document in `<untrusted_content key="..." fields="...">`, escapes that tag inside the wrapped text (other Documents are returned unchanged), and adds one sentence to the description telling the model to treat the text as data. `markUntrusted: false` turns this signal off. `formatDocumentForAgent` renders one Document the same way.
+- **`FoxNoseFilesLoader`** for files collections, whatever the collection names its file block: one Document per page (or per file with `mode: 'file'`) with the page text, verdict, reasons, and the page's redacted and unreliable regions. `pageImages: 'link'` adds a short-lived link to the redacted page image and `pageImages: 'data'` the PNG itself, through a Management client with `getFilePage` (`@foxnose/sdk` 0.7.0 or later; a client without it is a type error, and throws when the loader is made); a failed download's error does not quote the link, a page image larger than 20 MiB is refused, a redirect fails the download, a page link whose `kind` is not `page` or whose `content_type` is not `image/png` is refused, and a record without a `_sys.key` gets no page image (it throws). A files record is known by its file block (`file` with `processing`, whatever its `uuid`, an object under another key with `uuid`, `processing` and `tainted_paths`, or an object with `processing` whose `uuid` is `data.trust.upload`) or by a `data.trust` with source `end_user_upload`. A storage-only record (its file block is not `agent_ready`, its trust object says `storage_only`, or another object that may be its file block is not `agent_ready`) yields no Document, whatever its `content` holds. Entries of `content` that are not pages are skipped, and the other pages kept; a `content` list with no valid page gives no text.
+- `pageContentField: 'content'` on a files record joins its page texts.
+
+### Changed
+
+- `@foxnose/sdk` may be 0.6.1, 0.7.x or 0.8.x (`^0.6.1 || ^0.7.0 || ^0.8.0`).
+- `createFoxNoseTool` appends one sentence about `<untrusted_content>` to the tool description unless `markUntrusted: false`.
+
 ## [0.4.0] - 2026-09-10
 
 Brings the package to parity with `langchain-foxnose` 0.4.0 on the Python side.
