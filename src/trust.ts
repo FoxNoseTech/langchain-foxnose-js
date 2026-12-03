@@ -255,6 +255,18 @@ export function fileBlock(data: Record<string, unknown>): Record<string, unknown
 }
 
 /**
+ * Every object of a files record's `data` that may be its file block: the one the
+ * trust object's `upload` names and each file block. A files record has one.
+ */
+export function fileBlockCandidates(data: Record<string, unknown>): Record<string, unknown>[] {
+  const bound = boundBlock(data);
+  const others = fileBlocks(data)
+    .map(([, value]) => value)
+    .filter((value) => value !== bound);
+  return bound ? [bound, ...others] : others;
+}
+
+/**
  * The `trust`, `untrusted` and `untrusted_fields` metadata of one result.
  *
  * @param contentFields - The `data` fields `pageContent` is built from, or `null`

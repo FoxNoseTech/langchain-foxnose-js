@@ -426,6 +426,28 @@ describe('FoxNoseFilesLoader', () => {
     expect(error.cause).toBeUndefined();
   });
 
+  it.each(['decoy', 'file'])(
+    'withholds text unless every possible block is agent_ready (%s first)',
+    async (first) => {
+      // a block the upload names and a storage-only `file` beside it: either may be
+      // the record's block, so no text, in either order
+      const { file, content, ...rest } = RECORD.data;
+      const decoy = { uuid: file.uuid, processing: 'agent_ready' };
+      const stored = { ...file, uuid: 'z', processing: 'storage_only' };
+      const blocks: Array<[string, unknown]> = [
+        ['decoy', decoy],
+        ['file', stored],
+      ];
+      if (first === 'file') blocks.reverse();
+      const record = { ...RECORD, data: { ...Object.fromEntries(blocks), content, ...rest } };
+      const docs = await new FoxNoseFilesLoader({
+        client: flux([[record]]),
+        collectionPath: 'a',
+      }).load();
+      expect(docs).toEqual([]);
+    },
+  );
+
   it("reads a file block under the collection's own key", async () => {
     const { file, ...rest } = RECORD.data;
     const record = {
@@ -434,7 +456,7 @@ describe('FoxNoseFilesLoader', () => {
         ...rest,
         scan: file,
         // another block with a file block's keys is not the upload's block
-        avatar: { uuid: 'other', processing: 'x', tainted_paths: [], name: 'Avatar' },
+        avatar: { uuid: 'other', processing: 'agent_ready', tainted_paths: [], name: 'Avatar' },
         trust: { ...FILE_TRUST, tainted_paths: ['scan.original_filename', 'content'] },
       },
     };

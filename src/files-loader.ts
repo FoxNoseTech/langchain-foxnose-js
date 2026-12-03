@@ -10,7 +10,7 @@ import type { FluxClient } from '@foxnose/sdk';
 
 import { filePages } from './document-mapper.js';
 import { extractCursor } from './loader.js';
-import { fileBlock, isFilesRecord, trustMetadata } from './trust.js';
+import { fileBlock, fileBlockCandidates, isFilesRecord, trustMetadata } from './trust.js';
 
 export const PAGE_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 export const PAGE_IMAGE_TIMEOUT_MS = 30_000;
@@ -284,10 +284,13 @@ export class FoxNoseFilesLoader extends BaseDocumentLoader {
     const file = fileBlock(data);
     // No page text unless the block is agent_ready, nor when the trust object says
     // storage_only: a storage-only file has no content to deliver, whatever the record
-    // holds. (Trust that cannot be read leaves the block to decide, and marks every
-    // field untrusted.)
+    // holds. A record with more than one object that may be its block delivers text
+    // only when each of them is agent_ready. (Trust that cannot be read leaves the
+    // blocks to decide, and marks every field untrusted.)
+    const candidates = fileBlockCandidates(data);
     if (
-      file.processing !== 'agent_ready' ||
+      candidates.length === 0 ||
+      candidates.some((block) => block.processing !== 'agent_ready') ||
       (isObject(data.trust) && data.trust.processing === 'storage_only')
     ) {
       return [];
