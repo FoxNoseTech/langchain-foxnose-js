@@ -233,6 +233,32 @@ describe('FoxNoseFilesLoader', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['link', 'original'],
+    ['link', 'safe_copy'],
+    ['link', null],
+    ['link', undefined],
+    ['data', 'original'],
+    ['data', undefined],
+  ] as const)('refuses a %s link whose kind is %j', async (mode, kind) => {
+    const fetchImpl = vi.fn();
+    const mgmt = management({ content_type: 'image/png', kind });
+    const err = await new FoxNoseFilesLoader({
+      client: flux([[RECORD]]),
+      collectionPath: 'a',
+      pageImages: mode,
+      managementClient: mgmt,
+      collectionKey: 'k',
+      fetch: fetchImpl as unknown as typeof fetch,
+    })
+      .load()
+      .catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/not a page image/);
+    expect((err as Error).message).not.toContain('secret');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it.each([{ contentType: 'image/PNG; charset=binary' }, { content_type: null }, {}])(
     'accepts a png or untyped page link %j',
     async (download) => {
@@ -426,7 +452,7 @@ describe('FoxNoseFilesLoader', () => {
     expect(error.cause).toBeUndefined();
   });
 
-  it.each(['decoy', 'file'])(
+  it.each(['decoy', 'file', 'bound', 'bound-reversed'])(
     'withholds text unless every possible block is agent_ready (%s first)',
     async (first) => {
       // a block the upload names and a storage-only `file` beside it: either may be
@@ -434,11 +460,17 @@ describe('FoxNoseFilesLoader', () => {
       const { file, content, ...rest } = RECORD.data;
       const decoy = { uuid: file.uuid, processing: 'agent_ready' };
       const stored = { ...file, uuid: 'z', processing: 'storage_only' };
-      const blocks: Array<[string, unknown]> = [
-        ['decoy', decoy],
-        ['file', stored],
-      ];
-      if (first === 'file') blocks.reverse();
+      const blocks: Array<[string, unknown]> = first.startsWith('bound')
+        ? // two objects the upload names, the storage-only one without tainted_paths
+          [
+            ['decoy', { ...file }],
+            ['actual', { uuid: file.uuid, processing: 'storage_only' }],
+          ]
+        : [
+            ['decoy', decoy],
+            ['file', stored],
+          ];
+      if (first === 'file' || first === 'bound-reversed') blocks.reverse();
       const record = { ...RECORD, data: { ...Object.fromEntries(blocks), content, ...rest } };
       const docs = await new FoxNoseFilesLoader({
         client: flux([[record]]),

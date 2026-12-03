@@ -255,15 +255,21 @@ export function fileBlock(data: Record<string, unknown>): Record<string, unknown
 }
 
 /**
- * Every object of a files record's `data` that may be its file block: the one the
+ * Every object of a files record's `data` that may be its file block: each one the
  * trust object's `upload` names and each file block. A files record has one.
  */
 export function fileBlockCandidates(data: Record<string, unknown>): Record<string, unknown>[] {
-  const bound = boundBlock(data);
-  const others = fileBlocks(data)
-    .map(([, value]) => value)
-    .filter((value) => value !== bound);
-  return bound ? [bound, ...others] : others;
+  const upload = isObject(data.trust) ? data.trust.upload : undefined;
+  const bound = (key: string, value: unknown) =>
+    typeof upload === 'string' &&
+    upload.length > 0 &&
+    key !== 'trust' &&
+    isObject(value) &&
+    'processing' in value &&
+    value.uuid === upload;
+  return Object.entries(data)
+    .filter(([key, value]) => isFileBlock(key, value) || bound(key, value))
+    .map(([, value]) => value as Record<string, unknown>);
 }
 
 /**
