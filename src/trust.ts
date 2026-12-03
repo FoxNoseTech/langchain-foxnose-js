@@ -14,6 +14,7 @@ export const RECORD_TRUST_SOURCE = 'record_write';
 export const FILE_TRUST_SOURCE = 'end_user_upload';
 const FILE_VERDICTS = ['clean', 'suspicious'];
 const FILE_PROCESSING = ['agent_ready', 'storage_only'];
+const FLAG_SCOPES = ['line', 'page', 'region'];
 /** The key of a collection's file block unless the collection names it otherwise. */
 const DEFAULT_FILE_BLOCK_KEY = 'file';
 
@@ -89,7 +90,8 @@ function recordTrustFields(trust: unknown): [string[], boolean] {
     isStringArray(trust.tainted_paths) &&
     isStringMap(trust.writers) &&
     isStringMap(trust.sources);
-  if (!ok) throw new Malformed();
+  // A screened revision carries verdict and reasons together; one alone is truncated.
+  if (!ok || (trust.verdict == null) !== (trust.reasons == null)) throw new Malformed();
   for (const path of [
     ...Object.keys(trust.writers as Record<string, string>),
     ...Object.keys(trust.sources as Record<string, string>),
@@ -104,12 +106,14 @@ function recordTrustFields(trust: unknown): [string[], boolean] {
   return [fields, recognized];
 }
 
-/** A box: `[x0, y0, x1, y1]`, each a fraction of the page. */
+/** A box: `[x0, y0, x1, y1]`, each a fraction of the page, with `x0 <= x1` and `y0 <= y1`. */
 function isBox(value: unknown): boolean {
   return (
     Array.isArray(value) &&
     value.length === 4 &&
-    value.every((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1)
+    value.every((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1) &&
+    value[0] <= value[2] &&
+    value[1] <= value[3]
   );
 }
 
@@ -128,7 +132,7 @@ function flagOk(value: unknown): boolean {
   if (!regionOk(value)) return false;
   const flag = value as Record<string, unknown>;
   return (
-    (flag.scope === null || typeof flag.scope === 'string') &&
+    (flag.scope === null || FLAG_SCOPES.includes(flag.scope as string)) &&
     Array.isArray(flag.lines) &&
     flag.lines.every((line) => isInt(line) && line >= 0)
   );
@@ -163,7 +167,7 @@ function fileTrustFields(trust: unknown): [string[], boolean] {
   return [fields, recognized];
 }
 
-const FILE_TRUST_KEYS = ['upload', 'verdict', 'tainted_paths'];
+const FILE_TRUST_KEYS = ['upload', 'redacted', 'unreliable', 'tainted_paths'];
 
 /**
  * `file` (the default key) with `uuid` and `processing`, which a storage-only block
@@ -185,19 +189,22 @@ function fileBlocks(data: Record<string, unknown>): Array<[string, Record<string
   >;
 }
 
-/** By its source, or by the keys only a file trust object has, so an unknown source is read. */
+/**
+ * By its source, or by any key only a file trust object has, so an unknown source or a
+ * missing key is read (and refused or not recognized) instead of skipped.
+ */
 function isFileTrustShaped(value: unknown): boolean {
   return (
     isObject(value) &&
-    (value.source === FILE_TRUST_SOURCE || FILE_TRUST_KEYS.every((key) => key in value))
+    (value.source === FILE_TRUST_SOURCE || FILE_TRUST_KEYS.some((key) => key in value))
   );
 }
 
 /**
  * Whether a Flux result is a record of a files collection.
  *
- * A files record is known by its `data.trust` (source `end_user_upload`, or the
- * `upload`, `verdict` and `tainted_paths` keys), or by its file block: `file` with
+ * A files record is known by its `data.trust` (source `end_user_upload`, or any of
+ * the `upload`, `redacted`, `unreliable` and `tainted_paths` keys), or by its file block: `file` with
  * `uuid` and `processing`, or an object under another key with `uuid`, `processing`
  * and `tainted_paths`.
  */
@@ -271,7 +278,8 @@ export function trustMetadata(
           ? ''
           : String(block.uuid),
       );
-      if (uploads.length > 0 && !uploads.includes((fileTrust as { upload: string }).upload)) {
+      // upload names the file block, which a files record always has
+      if (!uploads.includes((fileTrust as { upload: string }).upload)) {
         throw new Malformed();
       }
       fields.forEach((f) => tainted.add(f));

@@ -100,7 +100,7 @@ async function fetchPng(
   url: string,
   signal: AbortSignal,
 ): Promise<Uint8Array> {
-  const response = await fetchImpl(url, { redirect: 'manual', signal });
+  const response = await fetchImpl(url, { redirect: 'error', signal });
   if (response.status < 200 || response.status >= 300) {
     await response.body?.cancel().catch(() => undefined);
     throw new PageImageError(`page image download failed with HTTP ${response.status}`);
@@ -320,11 +320,13 @@ export class FoxNoseFilesLoader extends BaseDocumentLoader {
   }
 
   private async attachImage(doc: Document, page: number): Promise<void> {
-    const download = await this.managementClient!.getFilePage(
-      this.collectionKey!,
-      String(doc.metadata.key),
-      page,
-    );
+    // A page image is looked up by the record's key; without one there is no telling
+    // which record's image would come back.
+    const key = doc.metadata.key;
+    if (typeof key !== 'string' || key.length === 0) {
+      throw new Error('a files record has no _sys.key, so its page image cannot be read');
+    }
+    const download = await this.managementClient!.getFilePage(this.collectionKey!, key, page);
     const { url, expiresAt } = imageLink(download);
     if (this.pageImages === 'link') {
       doc.metadata.page_image_url = url;

@@ -160,6 +160,11 @@ describe('trust metadata', () => {
     withTrust({ sources: null }),
     withTrust({ provenance: null }),
     withTrust({ path_format: null }),
+    // a screened revision carries verdict and reasons together
+    withoutTrust('verdict'),
+    withoutTrust('reasons'),
+    withTrust({ verdict: null }),
+    withTrust({ reasons: null }),
     ...['provenance', 'screened', 'path_format', 'writers', 'sources'].map((field) =>
       withoutTrust(field),
     ),
@@ -229,6 +234,10 @@ describe('trust metadata', () => {
     // a verdict or processing this package does not know
     { ...FILE_TRUST, verdict: 'trusted' },
     { ...FILE_TRUST, processing: 'agent_ready_typo' },
+    // x0 <= x1 and y0 <= y1; scope is line, page or region
+    { ...FILE_TRUST, redacted: [{ ...REGION, boxes: [[0.9, 0.1, 0.1, 0.2]] }] },
+    { ...FILE_TRUST, unreliable: [{ ...FLAG, boxes: [[0.1, 0.9, 0.2, 0.1]] }] },
+    { ...FILE_TRUST, unreliable: [{ ...FLAG, scope: 'not-a-scope' }] },
     // upload is the file block's uuid
     { ...FILE_TRUST, upload: '' },
     { ...FILE_TRUST, upload: 'other-upload' },
@@ -245,6 +254,11 @@ describe('trust metadata', () => {
     for (const trust of [
       { ...FILE_TRUST, redacted: [REGION], unreliable: [FLAG] },
       { ...FILE_TRUST, unreliable: [{ ...FLAG, scope: null, boxes: [[0, 0.5, 1, 1]] }] },
+      // a zero-width box and a page-scope flag with a line (core writes both)
+      {
+        ...FILE_TRUST,
+        unreliable: [{ ...FLAG, scope: 'page', lines: [0], boxes: [[0.5, 0, 0.5, 1]] }],
+      },
     ]) {
       const data = { ...FILE_RECORD.data, trust };
       const doc = one({ ...FILE_RECORD, data }, { pageContentField: 'content' });
@@ -536,6 +550,29 @@ describe('review follow-ups', () => {
     expect(doc.metadata.untrusted).toBe(true);
     expect(doc.metadata.untrusted_fields).toEqual(['body', 'status', 'subject']);
   });
+
+  it('trust alone marks a files record, and without its block is malformed', () => {
+    const data: Record<string, unknown> = { ...FILE_RECORD.data };
+    delete data.file;
+    const doc = one({ ...FILE_RECORD, data }, { pageContentField: 'content' });
+    expect(doc.metadata.untrusted).toBe(true);
+    expect(doc.metadata.untrusted_fields).toEqual(Object.keys(data).sort());
+  });
+
+  it.each(['upload', 'verdict', 'tainted_paths', 'redacted'])(
+    'a truncated file trust object without %s and with an unknown source is read',
+    (key) => {
+      const trust = drop({ ...FILE_TRUST, source: 'future_source' }, key);
+      for (const data of [
+        { trust, body: 'x' },
+        { ...FILE_RECORD.data, trust },
+      ]) {
+        const doc = one({ _sys: { key: 'k' }, data }, { pageContentField: 'body' });
+        expect(doc.metadata.untrusted).toBe(true);
+        expect(doc.metadata.untrusted_fields).toEqual(Object.keys(data).sort());
+      }
+    },
+  );
 
   it('a files record exposes its file trust object', () => {
     // With guardrails on a files collection both objects arrive; `trust` is the

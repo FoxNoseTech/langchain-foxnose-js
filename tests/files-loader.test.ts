@@ -211,7 +211,7 @@ describe('FoxNoseFilesLoader', () => {
     expect(Buffer.from(docs[0].metadata.page_image as string, 'base64')).toEqual(Buffer.from(PNG));
     expect(docs[0].metadata.page_image_mime_type).toBe('image/png');
     expect(docs[0].metadata.page_image_url).toBeUndefined();
-    expect(seen[0][1]?.redirect).toBe('manual');
+    expect(seen[0][1]?.redirect).toBe('error');
   });
 
   it.each<[string, () => Response, RegExp]>([
@@ -307,6 +307,25 @@ describe('FoxNoseFilesLoader', () => {
       expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain('sig=secret');
     }
   });
+
+  it.each([{}, { key: null }, { key: 7 }, { key: '' }])(
+    'a record without a key (%j) gets no page image',
+    async (sys) => {
+      for (const pageImages of ['link', 'data'] as const) {
+        const managementClient = { getFilePage: vi.fn() };
+        const loader = new FoxNoseFilesLoader({
+          client: flux([[{ ...RECORD, _sys: sys }]]),
+          collectionPath: 'a',
+          pageImages,
+          managementClient,
+          collectionKey: 'k',
+          fetch: vi.fn() as unknown as typeof fetch,
+        });
+        await expect(loader.load()).rejects.toThrow(/no _sys\.key/);
+        expect(managementClient.getFilePage).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it('an oversized Content-Length is refused before the body is read', async () => {
     let pulled = false;
