@@ -301,7 +301,13 @@ export function trustMetadata(
     try {
       const [fields, recognized] = fileTrustFields(fileTrust);
       // upload names the file block, which a files record always has
-      if (boundBlock(fileData) === undefined) {
+      const block = boundBlock(fileData);
+      if (block === undefined) {
+        throw new Malformed();
+      }
+      // Flux reports agent_ready exactly when the block is agent_ready
+      const processing = (fileTrust as { processing: unknown }).processing;
+      if ((block.processing === 'agent_ready') !== (processing === 'agent_ready')) {
         throw new Malformed();
       }
       fields.forEach((f) => tainted.add(f));

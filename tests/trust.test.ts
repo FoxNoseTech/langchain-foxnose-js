@@ -362,6 +362,25 @@ describe('trust metadata', () => {
     expect(one({ _sys: { key: 'k' }, data: alone }).metadata.untrusted_fields).toEqual(['trust']);
   });
 
+  it.each([
+    ['agent_ready', 'agent_ready', true],
+    ['storage_only', 'storage_only', true],
+    ['pending', 'storage_only', true], // Flux: anything else is storage_only
+    ['agent_ready', 'storage_only', false],
+    ['storage_only', 'agent_ready', false],
+    ['pending', 'agent_ready', false],
+  ] as const)('block processing %s with trust processing %s: consistent %s', (b, t, ok) => {
+    const data = {
+      ...FILE_RECORD.data,
+      file: { ...(FILE_RECORD.data!.file as object), processing: b },
+      trust: { ...FILE_TRUST, processing: t },
+    };
+    const doc = one({ ...FILE_RECORD, data }, { pageContentField: 'content' });
+    expect(doc.metadata.untrusted_fields).toEqual(
+      ok ? ['content', 'file'] : Object.keys(data).sort(),
+    );
+  });
+
   it.each(['recored', '', 'RECORDED'])('an unknown provenance %j is not recognized', (p) => {
     const record = withTrust({ provenance: p });
     expect(one(record).metadata.untrusted_fields).toEqual(Object.keys(record.data!).sort());

@@ -281,10 +281,20 @@ export class FoxNoseFilesLoader extends BaseDocumentLoader {
     if (!isFilesRecord(result)) return [];
     const record = result as Record<string, unknown>;
     const data = record.data as Record<string, unknown>;
+    const file = fileBlock(data);
+    // No page text unless the block is agent_ready, nor when the trust object says
+    // storage_only: a storage-only file has no content to deliver, whatever the record
+    // holds. (Trust that cannot be read leaves the block to decide, and marks every
+    // field untrusted.)
+    if (
+      file.processing !== 'agent_ready' ||
+      (isObject(data.trust) && data.trust.processing === 'storage_only')
+    ) {
+      return [];
+    }
     const pages = filePages(data.content);
     if (!pages || pages.length === 0) return [];
     const sys = isObject(record._sys) ? record._sys : {};
-    const file = fileBlock(data);
     const trust = trustMetadata(record, null) ?? { trust: null, untrusted_fields: [] };
     const raw = isObject(data.trust) ? data.trust : {};
     const fileTrust = isObject(file.trust) ? file.trust : {};

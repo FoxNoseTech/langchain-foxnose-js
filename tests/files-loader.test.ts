@@ -146,6 +146,26 @@ describe('FoxNoseFilesLoader', () => {
     ).toEqual([]);
   });
 
+  it.each([
+    ['storage_only', 'storage_only'],
+    ['storage_only', 'agent_ready'],
+    ['agent_ready', 'storage_only'],
+    ['pending', 'storage_only'],
+    [undefined, 'agent_ready'],
+  ])('yields nothing for block %s / trust %s, even with stray content', async (b, t) => {
+    // content is never delivered for a storage-only file, even if a response holds it
+    const file: Record<string, unknown> = { ...(RECORD.data.file as object) };
+    if (b === undefined) delete file.processing;
+    else file.processing = b;
+    const record = {
+      ...RECORD,
+      data: { ...RECORD.data, file, trust: { ...RECORD.data.trust, processing: t } },
+    };
+    expect(
+      await new FoxNoseFilesLoader({ client: flux([[record]]), collectionPath: 'a' }).load(),
+    ).toEqual([]);
+  });
+
   it('keeps documents untrusted when trust is malformed', async () => {
     const record = { ...RECORD, data: { ...RECORD.data, trust: 'broken' } };
     const docs = await new FoxNoseFilesLoader({
