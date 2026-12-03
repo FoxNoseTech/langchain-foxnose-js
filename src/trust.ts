@@ -90,8 +90,22 @@ function recordTrustFields(trust: unknown): [string[], boolean] {
     isStringArray(trust.tainted_paths) &&
     isStringMap(trust.writers) &&
     isStringMap(trust.sources);
-  // A screened revision carries verdict and reasons together; one alone is truncated.
-  if (!ok || (trust.verdict == null) !== (trust.reasons == null)) throw new Malformed();
+  if (!ok) throw new Malformed();
+  // A screened revision carries verdict and reasons together (absent, never null), and
+  // `screened` only with them; one writer per tainted path, a source only for one.
+  const tainted = new Set(trust.tainted_paths as string[]);
+  const writers = Object.keys(trust.writers as Record<string, string>);
+  if (
+    trust.verdict === null ||
+    trust.reasons === null ||
+    (trust.verdict === undefined) !== (trust.reasons === undefined) ||
+    (trust.screened === true && trust.verdict === undefined) ||
+    writers.length !== tainted.size ||
+    !writers.every((path) => tainted.has(path)) ||
+    !Object.keys(trust.sources as Record<string, string>).every((path) => tainted.has(path))
+  ) {
+    throw new Malformed();
+  }
   for (const path of [
     ...Object.keys(trust.writers as Record<string, string>),
     ...Object.keys(trust.sources as Record<string, string>),
@@ -102,7 +116,8 @@ function recordTrustFields(trust: unknown): [string[], boolean] {
   const recognized =
     trust.version === 1 &&
     trust.source === RECORD_TRUST_SOURCE &&
-    trust.path_format === 'json_pointer';
+    trust.path_format === 'json_pointer' &&
+    (trust.verdict === undefined || FILE_VERDICTS.includes(trust.verdict as string));
   return [fields, recognized];
 }
 
@@ -273,11 +288,9 @@ export function trustMetadata(
     rawTrust = fileTrust ?? null;
     try {
       const [fields, recognized] = fileTrustFields(fileTrust);
-      const uploads = fileBlocks(fileData).map(([, block]) =>
-        block.uuid === undefined || block.uuid === null || block.uuid === ''
-          ? ''
-          : String(block.uuid),
-      );
+      const uploads = fileBlocks(fileData)
+        .map(([, block]) => block.uuid)
+        .filter((uuid): uuid is string => typeof uuid === 'string' && uuid.length > 0);
       // upload names the file block, which a files record always has
       if (!uploads.includes((fileTrust as { upload: string }).upload)) {
         throw new Malformed();

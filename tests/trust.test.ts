@@ -160,7 +160,16 @@ describe('trust metadata', () => {
     withTrust({ sources: null }),
     withTrust({ provenance: null }),
     withTrust({ path_format: null }),
-    // a screened revision carries verdict and reasons together
+    // a screened revision carries verdict and reasons together (never null), and
+    // screened only with them; one writer per tainted path, sources only for one
+    withTrust({ screened: false, verdict: null, reasons: null }),
+    {
+      ...RECORD,
+      _sys: { key: 'k', trust: drop(drop(TRUST, 'verdict'), 'reasons') },
+    },
+    withTrust({ writers: {} }),
+    withTrust({ writers: { '/body': 'mcp_agent', '/status': 'mcp_agent' } }),
+    withTrust({ sources: { '/status': 's' } }),
     withoutTrust('verdict'),
     withoutTrust('reasons'),
     withTrust({ verdict: null }),
@@ -179,7 +188,7 @@ describe('trust metadata', () => {
     expect(doc.metadata.trust).toEqual((record._sys as Record<string, unknown>).trust);
   });
 
-  it.each([{ version: 2 }, { source: 'new' }, { path_format: 'x' }])(
+  it.each([{ version: 2 }, { source: 'new' }, { path_format: 'x' }, { verdict: 'trusted' }])(
     'unrecognized trust %j makes the whole record untrusted',
     (changes) => {
       const doc = one(withTrust(changes), { pageContentField: 'subject' });
@@ -294,9 +303,12 @@ describe('trust metadata', () => {
 
   it('unrecognized trust lists only the real data fields', () => {
     // the paths an unrecognized object lists are not read
-    const doc = one(withTrust({ version: 2, tainted_paths: ['/ghost'] }), {
-      pageContentField: 'subject',
-    });
+    const doc = one(
+      withTrust({ version: 2, tainted_paths: ['/ghost'], writers: { '/ghost': 'x' }, sources: {} }),
+      {
+        pageContentField: 'subject',
+      },
+    );
     expect(doc.metadata.untrusted_fields).toEqual(['body', 'status', 'subject']);
     const data = {
       ...FILE_RECORD.data,
@@ -574,10 +586,28 @@ describe('review follow-ups', () => {
     },
   );
 
+  it.each([123, null, '', ['9b1e']])(
+    'a file block with a malformed uuid %j binds no upload',
+    (uuid) => {
+      const data = {
+        ...FILE_RECORD.data,
+        file: { ...(FILE_RECORD.data!.file as object), uuid },
+        trust: { ...FILE_TRUST, upload: uuid === null || uuid === '' ? '' : String(uuid) },
+      };
+      const doc = one({ ...FILE_RECORD, data }, { pageContentField: 'content' });
+      expect(doc.metadata.untrusted_fields).toEqual(Object.keys(data).sort());
+    },
+  );
+
   it('a files record exposes its file trust object', () => {
     // With guardrails on a files collection both objects arrive; `trust` is the
     // file's, and the record's still counts.
-    const recordTrust = { ...TRUST, tainted_paths: ['/content_flags'], writers: {}, sources: {} };
+    const recordTrust = {
+      ...TRUST,
+      tainted_paths: ['/content_flags'],
+      writers: { '/content_flags': 'mcp_agent' },
+      sources: {},
+    };
     let doc = one(
       { ...FILE_RECORD, _sys: { ...FILE_RECORD._sys, trust: recordTrust } },
       { pageContentField: 'content' },
