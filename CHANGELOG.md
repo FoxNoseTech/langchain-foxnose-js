@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-03
+
 ### Added
 
 - **Trust metadata on Documents.** When a record carries trust metadata (its collection's guardrails mode is `provenance` or `screened` and the Flux API's `trust_delivery` is `metadata`, or it is a files record), `FoxNoseRetriever`, `FoxNoseLoader` and `mapResultsToDocuments` add `trust` (the object as delivered; a files record's `data.trust`), `untrusted_fields` (tainted top-level fields) and `untrusted` (whether `pageContent` is built from a tainted field) to `metadata`. The keys are the same as in the Python package. Trust metadata that is malformed, lacks a field FoxNose always sends, or is of an unknown version, source, provenance or verdict (or file processing), whose `verdict`, `reasons`, `screened`, `writers` and `sources` disagree, that lists paths with `provenance` `unknown`, or whose `upload` is not the `uuid` of a file block in the record (or whose `processing` is `agent_ready` when that block's is not, or the reverse), makes the whole record untrusted (`untrusted_fields` then lists every field of `data`); a files record is always untrusted. Set independently of `includeSysMetadata`; `includeTrustMetadata: false` turns it off.
@@ -17,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `@foxnose/sdk` may be 0.6.1, 0.7.x or 0.8.x (`^0.6.1 || ^0.7.0 || ^0.8.0`).
+- `@foxnose/sdk` may be 0.6.1, 0.7.x, 0.8.x or 0.9.x (`^0.6.1 || ^0.7.0 || ^0.8.0 || ^0.9.0`).
 - `createFoxNoseTool` appends one sentence about `<untrusted_content>` to the tool description unless `markUntrusted: false`.
 
 ## [0.4.0] - 2026-09-10

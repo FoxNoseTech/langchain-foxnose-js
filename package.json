@@ -1,6 +1,6 @@
 {
   "name": "@foxnose/langchain",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "LangChain.js integration for FoxNose \u2014 the knowledge layer for RAG and AI agents",
   "license": "Apache-2.0",
   "type": "module",
@@ -62,7 +62,7 @@
   },
   "packageManager": "pnpm@10.29.2",
   "dependencies": {
-    "@foxnose/sdk": "^0.6.1 || ^0.7.0 || ^0.8.0",
+    "@foxnose/sdk": "^0.6.1 || ^0.7.0 || ^0.8.0 || ^0.9.0",
     "zod": "^3.25.76"
   },
   "peerDependencies": {
