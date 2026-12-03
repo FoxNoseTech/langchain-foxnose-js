@@ -159,7 +159,10 @@ describe('trust metadata', () => {
     withTrust({ writers: null }),
     withTrust({ sources: null }),
     withTrust({ provenance: null }),
-    ...['provenance', 'screened', 'writers', 'sources'].map((field) => withoutTrust(field)),
+    withTrust({ path_format: null }),
+    ...['provenance', 'screened', 'path_format', 'writers', 'sources'].map((field) =>
+      withoutTrust(field),
+    ),
     { ...RECORD, _sys: { key: 'k', trust: null } },
     { ...RECORD, _sys: { key: 'k', trust: 'trusted' } },
     { ...RECORD, _sys: { key: 'k', trust: [] } },
@@ -213,6 +216,22 @@ describe('trust metadata', () => {
     { ...FILE_TRUST, unreliable: [{ ...FLAG, lines: ['three'] }] },
     { ...FILE_TRUST, unreliable: [{ ...FLAG, lines: [1.5] }] },
     { ...FILE_TRUST, unreliable: [{ ...FLAG, scope: {} }] },
+    // a box is [x0, y0, x1, y1], each a fraction of the page
+    { ...FILE_TRUST, redacted: [{ ...REGION, boxes: [[]] }] },
+    { ...FILE_TRUST, redacted: [{ ...REGION, boxes: [[0, 1, 0.5]] }] },
+    { ...FILE_TRUST, redacted: [{ ...REGION, boxes: [[0, 0, 1, 1, 1]] }] },
+    { ...FILE_TRUST, redacted: [{ ...REGION, boxes: [[0, 0, 1, 1.01]] }] },
+    { ...FILE_TRUST, unreliable: [{ ...FLAG, boxes: [[-0.1, 0, 1, 1]] }] },
+    // pages count from 1, lines from 0
+    { ...FILE_TRUST, redacted: [{ ...REGION, page: 0 }] },
+    { ...FILE_TRUST, unreliable: [{ ...FLAG, page: -1 }] },
+    { ...FILE_TRUST, unreliable: [{ ...FLAG, lines: [-1] }] },
+    // a verdict or processing this package does not know
+    { ...FILE_TRUST, verdict: 'trusted' },
+    { ...FILE_TRUST, processing: 'agent_ready_typo' },
+    // upload is the file block's uuid
+    { ...FILE_TRUST, upload: '' },
+    { ...FILE_TRUST, upload: 'other-upload' },
     undefined,
   ])('a files record with broken trust %j is untrusted', (trust) => {
     const data: Record<string, unknown> = { ...FILE_RECORD.data, trust };
@@ -518,12 +537,38 @@ describe('review follow-ups', () => {
     expect(doc.metadata.untrusted_fields).toEqual(['body', 'status', 'subject']);
   });
 
-  it('null record trust on a files record keeps null as trust', () => {
-    const doc = one(
+  it('a files record exposes its file trust object', () => {
+    // With guardrails on a files collection both objects arrive; `trust` is the
+    // file's, and the record's still counts.
+    const recordTrust = { ...TRUST, tainted_paths: ['/content_flags'], writers: {}, sources: {} };
+    let doc = one(
+      { ...FILE_RECORD, _sys: { ...FILE_RECORD._sys, trust: recordTrust } },
+      { pageContentField: 'content' },
+    );
+    expect(doc.metadata.trust).toEqual(FILE_TRUST);
+    expect(doc.metadata.untrusted_fields).toEqual(['content', 'content_flags', 'file']);
+    doc = one(
       { ...FILE_RECORD, _sys: { ...FILE_RECORD._sys, trust: null } },
       { pageContentField: 'content' },
     );
-    expect(doc.metadata.trust).toBeNull();
+    expect(doc.metadata.trust).toEqual(FILE_TRUST);
     expect(doc.metadata.untrusted).toBe(true);
+    expect(doc.metadata.untrusted_fields).toEqual(Object.keys(FILE_RECORD.data!).sort());
   });
+
+  it.each(['absent', null, 'trusted'])(
+    'a storage-only file block without its trust (%j) is untrusted',
+    (trust) => {
+      // A storage-only block has no tainted_paths; under `file` it is still a file
+      // block, so a missing or unreadable data.trust fails closed.
+      const data: Record<string, unknown> = {
+        file: { uuid: 'z', processing: 'storage_only', original_filename: 'x.pdf' },
+        label: 'x',
+      };
+      if (trust !== 'absent') data.trust = trust;
+      const doc = one({ _sys: { key: 'k' }, data }, { pageContentMapper: () => 'x' });
+      expect(doc.metadata.untrusted).toBe(true);
+      expect(doc.metadata.untrusted_fields).toEqual(Object.keys(data).sort());
+    },
+  );
 });

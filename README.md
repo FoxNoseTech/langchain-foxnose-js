@@ -318,7 +318,7 @@ Records written by end users or agents can carry trust metadata: their collectio
 
 | `metadata` key | Value |
 |---|---|
-| `trust` | The trust object as FoxNose delivers it (`_sys.trust`, or a files record's `data.trust`) |
+| `trust` | The trust object as FoxNose delivers it (`_sys.trust`; a files record's `data.trust`) |
 | `untrusted_fields` | The record's top-level fields that hold untrusted values |
 | `untrusted` | `true` when `pageContent` is built from an untrusted field |
 

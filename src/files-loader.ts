@@ -67,6 +67,15 @@ function mediaType(contentType: string | null): string {
   return (contentType ?? '').split(';', 1)[0].trim().toLowerCase();
 }
 
+// The names fetch and stream errors have, kept in the error raised instead.
+const KNOWN_ERROR_NAMES = new Set([
+  'AbortError',
+  'TimeoutError',
+  'TypeError',
+  'NetworkError',
+  'RangeError',
+]);
+
 /** A download failure whose message is ours and holds no URL. */
 class PageImageError extends Error {}
 
@@ -77,9 +86,9 @@ async function downloadPng(fetchImpl: typeof fetch, url: string): Promise<Uint8A
     return await fetchPng(fetchImpl, url, controller.signal);
   } catch (err) {
     if (err instanceof PageImageError) throw err;
-    // A fetch or stream error may quote the signed URL, so neither the message nor
-    // the cause carries it; only the error's name is kept.
-    const name = err instanceof Error ? err.name : typeof err;
+    // A fetch or stream error may quote the signed URL anywhere, its name included,
+    // so the error raised instead carries none of it: a known name, or `Error`.
+    const name = err instanceof Error && KNOWN_ERROR_NAMES.has(err.name) ? err.name : 'Error';
     throw new PageImageError(`page image download failed (${name})`);
   } finally {
     clearTimeout(timer);
@@ -99,6 +108,11 @@ async function fetchPng(
   if (mediaType(response.headers.get('content-type')) !== 'image/png') {
     await response.body?.cancel().catch(() => undefined);
     throw new PageImageError('page image download did not return image/png');
+  }
+  const length = response.headers.get('content-length') ?? '';
+  if (/^\d+$/.test(length) && Number(length) > PAGE_IMAGE_MAX_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new PageImageError(`page image is larger than ${PAGE_IMAGE_MAX_BYTES} bytes`);
   }
   const chunks: Uint8Array[] = [];
   let size = 0;

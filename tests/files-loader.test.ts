@@ -283,6 +283,61 @@ describe('FoxNoseFilesLoader', () => {
     expect(error.cause).toBeUndefined();
   });
 
+  it('an error whose name holds the signed URL is reported without it', async () => {
+    const named = (url: string) => Object.assign(new Error('x'), { name: `request ${url}` });
+    const viaFetch = vi.fn(async (url: string) => {
+      throw named(url);
+    });
+    const viaStream = vi.fn(
+      async (url: string) =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(named(url));
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'image/png' } },
+        ),
+    );
+    for (const fetchImpl of [viaFetch, viaStream]) {
+      const error = await dataLoader(fetchImpl as unknown as typeof fetch)
+        .load()
+        .catch((err: unknown) => err as Error);
+      expect(error.message).toBe('page image download failed (Error)');
+      expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain('sig=secret');
+    }
+  });
+
+  it('an oversized Content-Length is refused before the body is read', async () => {
+    let pulled = false;
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          new ReadableStream(
+            {
+              pull(controller) {
+                pulled = true;
+                controller.enqueue(PNG);
+                controller.close();
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+          {
+            status: 200,
+            headers: {
+              'Content-Type': 'image/png',
+              'Content-Length': String(PAGE_IMAGE_MAX_BYTES + 1),
+            },
+          },
+        ),
+    );
+    await expect(dataLoader(fetchImpl as unknown as typeof fetch).load()).rejects.toThrow(
+      /larger than/,
+    );
+    expect(pulled).toBe(false);
+  });
+
   it('a failed fetch is reported without the signed URL', async () => {
     const fetchImpl = vi.fn(async (url: string) => {
       throw new TypeError(`request to ${url} failed`);
