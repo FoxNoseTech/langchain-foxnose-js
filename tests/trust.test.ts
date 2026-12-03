@@ -289,16 +289,86 @@ describe('trust metadata', () => {
     expect(doc.pageContent).toBe(String(record.data!.content));
   });
 
-  it('a file trust object with an unknown source is read, not skipped', () => {
-    // trust-only projection: no file block, a source this package does not know
-    const record: FoxNoseResult = {
-      _sys: { key: 'k' },
-      data: { trust: { ...FILE_TRUST, source: 'future_source' }, body: 'x' },
-    };
+  it('a file trust object with an unknown source is read with its block', () => {
+    // the file block makes it a files record; a source this package does not know
+    const data = { ...FILE_RECORD.data, trust: { ...FILE_TRUST, source: 'future_source' } };
+    const record: FoxNoseResult = { _sys: { key: 'k' }, data };
     expect(isFilesRecord(record)).toBe(true);
-    const doc = one(record, { pageContentField: 'body' });
+    const doc = one(record, { pageContentField: 'content' });
     expect(doc.metadata.untrusted).toBe(true);
-    expect(doc.metadata.untrusted_fields).toEqual(['body', 'trust']);
+    expect(doc.metadata.untrusted_fields).toEqual(Object.keys(data).sort());
+  });
+
+  it.each([
+    { tainted_paths: ['/body'] },
+    { redacted: true, unreliable: 'sometimes' },
+    { upload: 'u-1', note: 'x' },
+    { ...FILE_TRUST, source: 'future_source' },
+  ])('a customer trust field %j is not file trust', (trust) => {
+    // without the source end_user_upload or a file block, a field named "trust" is
+    // the customer's own data, whatever keys it has
+    const content = [{ page: 1, text: 'a' }];
+    const record: FoxNoseResult = { _sys: { key: 'k' }, data: { trust, content } };
+    expect(isFilesRecord(record)).toBe(false);
+    const doc = one(record, { pageContentField: 'content' });
+    expect(doc.metadata.untrusted).toBeUndefined();
+    expect(doc.pageContent).toBe(String(content));
+    // a customer component that does not carry upload as its uuid binds nothing
+    const other = { ...record, data: { ...record.data, asset: { uuid: 'c-1', processing: 'x' } } };
+    expect(isFilesRecord(other)).toBe(false);
+  });
+
+  it("binds upload to a storage-only block under the collection's own key", () => {
+    // Flux strips tainted_paths from a storage-only block, under any key
+    const upload = FILE_TRUST.upload;
+    const block = { uuid: upload, processing: 'storage_only', size: 10 };
+    const trust = {
+      ...FILE_TRUST,
+      processing: 'storage_only',
+      redacted: [],
+      unreliable: [],
+      tainted_paths: ['scan.original_filename'],
+    };
+    const data = { scan: block, trust, label: 'x' };
+    expect(isFilesRecord({ data })).toBe(true);
+    expect(fileBlock(data)).toBe(block);
+    expect(one({ _sys: { key: 'k' }, data }).metadata.untrusted_fields).toEqual(['scan']);
+    for (const uuid of ['other', 123, '']) {
+      const moved = { ...data, scan: { ...block, uuid } };
+      // data.trust names no block: every field untrusted
+      expect(one({ _sys: { key: 'k' }, data: moved }).metadata.untrusted_fields).toEqual(
+        Object.keys(moved).sort(),
+      );
+      // with an unknown source and no block it names, it is not a files record
+      const alien = { ...moved, trust: { ...trust, source: 'future_source' } };
+      expect(isFilesRecord({ data: alien })).toBe(false);
+      expect(one({ _sys: { key: 'k' }, data: alien }).metadata.untrusted).toBeUndefined();
+    }
+    // an unknown source is still read when the block it names is there
+    const unknown = { ...data, trust: { ...trust, source: 'future_source' } };
+    expect(one({ _sys: { key: 'k' }, data: unknown }).metadata.untrusted_fields).toEqual([
+      'label',
+      'scan',
+      'trust',
+    ]);
+    // an object without processing is not a file block, whatever its uuid
+    const bare = { scan: { uuid: upload }, trust: FILE_TRUST };
+    expect(one({ _sys: { key: 'k' }, data: bare }).metadata.untrusted_fields).toEqual([
+      'scan',
+      'trust',
+    ]);
+    // data.trust does not name itself
+    const alone = { trust: { ...FILE_TRUST, uuid: upload } };
+    expect(one({ _sys: { key: 'k' }, data: alone }).metadata.untrusted_fields).toEqual(['trust']);
+  });
+
+  it.each(['recored', '', 'RECORDED'])('an unknown provenance %j is not recognized', (p) => {
+    const record = withTrust({ provenance: p });
+    expect(one(record).metadata.untrusted_fields).toEqual(Object.keys(record.data!).sort());
+    for (const known of ['recorded', 'unknown']) {
+      const ok = withTrust({ provenance: known });
+      expect(one(ok).metadata.untrusted_fields).not.toEqual(Object.keys(ok.data!).sort());
+    }
   });
 
   it('unrecognized trust lists only the real data fields', () => {
@@ -574,15 +644,12 @@ describe('review follow-ups', () => {
   it.each(['upload', 'verdict', 'tainted_paths', 'redacted'])(
     'a truncated file trust object without %s and with an unknown source is read',
     (key) => {
+      // the file block makes it a files record, so it is read and refused
       const trust = drop({ ...FILE_TRUST, source: 'future_source' }, key);
-      for (const data of [
-        { trust, body: 'x' },
-        { ...FILE_RECORD.data, trust },
-      ]) {
-        const doc = one({ _sys: { key: 'k' }, data }, { pageContentField: 'body' });
-        expect(doc.metadata.untrusted).toBe(true);
-        expect(doc.metadata.untrusted_fields).toEqual(Object.keys(data).sort());
-      }
+      const data = { ...FILE_RECORD.data, trust };
+      const doc = one({ _sys: { key: 'k' }, data }, { pageContentField: 'body' });
+      expect(doc.metadata.untrusted).toBe(true);
+      expect(doc.metadata.untrusted_fields).toEqual(Object.keys(data).sort());
     },
   );
 

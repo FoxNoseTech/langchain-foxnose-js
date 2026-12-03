@@ -190,6 +190,43 @@ describe('FoxNoseFilesLoader', () => {
     ]);
   });
 
+  it.each([
+    ['link', 'text/html'],
+    ['link', 'image/jpeg'],
+    ['link', 5],
+    ['link', ''],
+    ['data', 'text/html'],
+  ] as const)('refuses a %s page link whose content type is %j', async (mode, type) => {
+    const fetchImpl = vi.fn();
+    const loader = new FoxNoseFilesLoader({
+      client: flux([[RECORD]]),
+      collectionPath: 'a',
+      pageImages: mode,
+      managementClient: management({ content_type: type }),
+      collectionKey: 'k',
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    const err = await loader.load().catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/not image\/png/);
+    expect((err as Error).message).not.toContain('secret');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([{ contentType: 'image/PNG; charset=binary' }, { content_type: null }, {}])(
+    'accepts a png or untyped page link %j',
+    async (download) => {
+      const docs = await new FoxNoseFilesLoader({
+        client: flux([[RECORD]]),
+        collectionPath: 'a',
+        pageImages: 'link',
+        managementClient: management(download),
+        collectionKey: 'k',
+      }).load();
+      expect(docs[0].metadata.page_image_url).toBe('https://files.example/page.png?sig=secret');
+    },
+  );
+
   function dataLoader(fetchImpl: typeof fetch) {
     return new FoxNoseFilesLoader({
       client: flux([[RECORD]]),

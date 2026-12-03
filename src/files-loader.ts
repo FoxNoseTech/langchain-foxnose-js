@@ -144,6 +144,14 @@ function imageLink(download: unknown): { url: string; expiresAt: string | null }
   if (typeof url !== 'string' || url.length === 0) {
     throw new Error('getFilePage returned no url');
   }
+  const contentType = value.content_type ?? value.contentType;
+  if (
+    contentType !== undefined &&
+    contentType !== null &&
+    (typeof contentType !== 'string' || mediaType(contentType) !== 'image/png')
+  ) {
+    throw new Error('getFilePage returned a link that is not image/png');
+  }
   const expires = value.expires_at ?? value.expiresAt;
   const expiresAt =
     expires === undefined || expires === null
