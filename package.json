@@ -1,7 +1,7 @@
 {
   "name": "@foxnose/langchain",
   "version": "0.5.0",
-  "description": "LangChain.js integration for FoxNose \u2014 the knowledge layer for RAG and AI agents",
+  "description": "LangChain.js retriever, loader, writer and agent tool for FoxNose, a hosted database for AI agents with built-in scam checks.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -43,13 +43,12 @@
     "foxnose",
     "langchain",
     "langchainjs",
-    "rag",
-    "ai",
     "retriever",
     "document-loader",
-    "vector-search",
+    "rag",
+    "ai-agents",
     "hybrid-search",
-    "knowledge-base"
+    "vector-search"
   ],
   "repository": {
     "type": "git",
