@@ -1,6 +1,8 @@
 # @foxnose/langchain
 
-Official [LangChain.js](https://js.langchain.com/) integration for [FoxNose](https://foxnose.net/?utm_source=github&utm_medium=repository&utm_campaign=foxnose-langchain-js) — the knowledge layer for RAG and AI agents.
+[FoxNose](https://foxnose.net/?utm_source=github&utm_medium=repository&utm_campaign=foxnose-langchain-js) is a hosted database your AI agent reads from and writes to over REST and MCP. It checks what your users and other agents put into it for threats before your agent reads it.
+
+This package is the official [LangChain.js](https://js.langchain.com/) integration.
 
 [![npm version](https://img.shields.io/npm/v/@foxnose/langchain.svg)](https://www.npmjs.com/package/@foxnose/langchain)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
