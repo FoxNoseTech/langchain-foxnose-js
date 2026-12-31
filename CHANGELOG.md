@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`FoxNoseStore`**, a LangGraph `BaseStore` for long-term memory in a FoxNose collection, from the `@foxnose/langchain/store` entry point (optional peer dependency `@langchain/langgraph-checkpoint` >= 0.1.0 < 2.0.0). Each item is one record holding its namespace, key, value (a json field, returned exactly as stored) and the text that queries search. Queries rank by hybrid, vector or text search; `filterFields` copies chosen value keys into fields so FoxNose applies filters. Delete hides an item and a later put restores it. Items carry trust metadata (`trust`, `untrusted`, `untrusted_fields`) when the record has it, and `provenance` is sent with every write. The store checks the collection's schema before its first operation. Records are the same as those of `FoxNoseStore` in `langchain-foxnose`, so both packages can share a collection.
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

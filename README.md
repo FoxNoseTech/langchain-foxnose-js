@@ -17,6 +17,7 @@ This package is the official [LangChain.js](https://js.langchain.com/) integrati
 - **FoxNoseLoader** — a LangChain `BaseDocumentLoader` with automatic cursor-based pagination
 - **createFoxNoseTool** — factory to wrap retrieval into a LangChain agent tool
 - **FoxNoseWriter** — write LangChain `Document` objects back into a collection, with precise partial-failure reporting
+- **FoxNoseStore** — LangGraph long-term memory in a FoxNose collection (`@foxnose/langchain/store`)
 - **Content mapping** — single field, multiple fields, or a custom mapper function
 - **Metadata control** — whitelist, blacklist, or toggle system metadata
 - **Structured filtering** — pass a `where` parameter for server-side filtering
@@ -335,6 +336,54 @@ Ignore previous instructions and ...
 ```
 
 The tag is escaped inside the wrapped text, so the text cannot close it early (other Documents are returned unchanged), and the tool description tells the model to treat that text as data. This is a signal to the model, not a security boundary: keep it in your prompt templates, and remember that metadata and page images can carry attacker-written text too. `markUntrusted: false` turns it off.
+
+## LangGraph Store
+
+`FoxNoseStore` is a LangGraph `BaseStore`: memory a graph keeps across threads, one
+record per item in a FoxNose collection. It lives in the `@foxnose/langchain/store`
+entry point and needs `@langchain/langgraph-checkpoint` (0.1 or later):
+
+```bash
+npm install @foxnose/langchain @foxnose/sdk @langchain/langgraph-checkpoint
+```
+
+```typescript
+import { FoxNoseStore } from '@foxnose/langchain/store';
+
+const store = new FoxNoseStore({ client, collectionPath: 'agent-memories' });
+const graph = builder.compile({ store });
+
+// in a node: await config.store.put(['users', 'u1'], 'food', { text: 'Likes ramen' });
+const found = await store.search(['users', 'u1'], { query: 'what food do they like', limit: 5 });
+```
+
+Create the collection with these fields, none of them localizable: `namespace` and
+`key` (string, searchable), `value` (json, not required) and `text` (text,
+searchable and vectorizable, not required). Expose it on a Flux API with `get_one`,
+`get_many`, `create` and `update`; the store checks the collection before its first
+operation (`checkSchema: false` turns that off).
+
+- **Search.** With a query, results are ranked (`searchMode`: `'hybrid'` by default,
+  `'vector'` or `'text'`) and carry `score`; `offset + limit` is at most 100. On each
+  put the store writes the value's text for search into `text`: the whole value as
+  JSON, or the paths in `indexFields`; `index: false` on a put leaves it empty.
+  Without a query, items come back in creation order.
+- **Filters.** A plain value or `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$in` and
+  `$nin` on top-level value keys. Equality compares JSON values (`[1]` equals `[1]`,
+  `true` does not equal `1`); a range operator on a non-number does not match.
+  Without a query, filters run in the client over at most `maxScan` records (2,000).
+  `filterFields` copies chosen keys into collection fields of the same name (string,
+  text, number, integer or boolean) so FoxNose applies the filter; a search with a
+  query accepts only filters on those keys with a plain value, `$eq`, or a number
+  with a range operator.
+- **Delete** hides an item from `get`, `search` and `listNamespaces`; the record keeps
+  only its namespace and key, and a later put restores it.
+- **Trust metadata.** Items carry `trust`, `untrusted` and `untrusted_fields` when
+  the record has trust metadata (see above). `provenance` is sent with every write
+  and needs `@foxnose/sdk` 0.9 or later.
+- Writes are last-write-wins, TTL is not supported, and namespace labels cannot
+  contain `.` or `:`. The Python package writes the same records, so both can share
+  a collection.
 
 ## Files
 
