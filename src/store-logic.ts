@@ -91,11 +91,26 @@ export function decodeNamespace(encoded: string): string[] {
   return encoded.slice(0, -1).split('.');
 }
 
+/**
+ * Whether `text` holds a surrogate that is not part of a pair, which UTF-8 cannot
+ * hold. (`String.prototype.isWellFormed` is not in Node 18.)
+ */
+export function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const unit = text.charCodeAt(i);
+    if (unit < 0xd800 || unit > 0xdfff) continue;
+    const next = text.charCodeAt(i + 1);
+    if (unit > 0xdbff || !(next >= 0xdc00 && next <= 0xdfff)) return true;
+    i += 1;
+  }
+  return false;
+}
+
 /** The deduplication id sent as the record `key` on create. */
 export async function externalId(namespace: readonly string[], key: string): Promise<string> {
   const raw = `${encodeNamespace(namespace)}\u0000${key}`;
   // TextEncoder would replace a lone surrogate, giving different keys one id.
-  if (/\p{Surrogate}/u.test(raw)) {
+  if (hasLoneSurrogate(raw)) {
     throw new InvalidValueError('namespace and key must be valid Unicode (lone surrogate found)');
   }
   // Node 18 may lack the global.
@@ -506,21 +521,40 @@ export function selectNamespaces(
 
 // --- cursors ------------------------------------------------------------------------
 
+/** A list response whose `next` is present but carries no usable cursor. */
+export class MalformedCursorError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MalformedCursorError';
+  }
+}
+
 /**
- * The `next` cursor token of a list response, or `null`.
+ * The `next` cursor token of a list response, or `null` on the last page.
  *
  * Only the token is used; the request is rebuilt by the store, so a `next` URL can
- * never send the store's credentials elsewhere.
+ * never send the store's credentials elsewhere. A `next` that is present but holds
+ * no token throws {@link MalformedCursorError}: treating it as the last page would
+ * return partial results without saying so.
  */
 export function nextToken(response: unknown): string | null {
   const url = isPlainObject(response) ? response.next : null;
-  if (typeof url !== 'string' || !url) return null;
+  if (url === null || url === undefined) return null;
+  const notUrl = `the response's next cursor is not a URL: ${JSON.stringify(url)}`;
+  if (typeof url !== 'string' || !url) throw new MalformedCursorError(notUrl);
+  let values: string[];
   try {
-    const values = new URL(url, 'http://relative.invalid').searchParams.getAll('next');
-    return values.find(Boolean) ?? null;
+    values = new URL(url, 'http://relative.invalid').searchParams.getAll('next');
   } catch {
-    return null;
+    throw new MalformedCursorError(notUrl);
   }
+  const token = values.find(Boolean);
+  if (token === undefined) {
+    throw new MalformedCursorError(
+      `the response's next URL holds no cursor: ${JSON.stringify(url)}`,
+    );
+  }
+  return token;
 }
 
 // --- schema -------------------------------------------------------------------------
@@ -582,7 +616,7 @@ export function schemaProblems(schema: unknown, expected: SchemaExpectation): st
   const actions = stringSet(schema.actions);
 
   const problems: string[] = [];
-  for (const action of ['get_one', 'get_many']) {
+  for (const action of ['get_one', 'get_many', 'create', 'update']) {
     if (!actions.has(action)) {
       problems.push(`the Flux API does not allow ${action} on the collection`);
     }

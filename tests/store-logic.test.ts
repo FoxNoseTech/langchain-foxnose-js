@@ -5,6 +5,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   InvalidValueError,
+  MalformedCursorError,
   compareNamespaces,
   compareValues,
   declaredType,
@@ -14,6 +15,7 @@ import {
   extractText,
   fitsType,
   getTextAtPath,
+  hasLoneSurrogate,
   isPlainObject,
   literalPrefix,
   matchesFilter,
@@ -71,16 +73,27 @@ describe('identity', () => {
     expect(() => decodeNamespace('users.u1')).toThrow(/not a store namespace/);
   });
 
+  it('finds lone surrogates', () => {
+    for (const text of ['\ud800', '\udc00', 'a\ud800b', '\udc00\ud800', '\ud800\ud800\udc00']) {
+      expect(hasLoneSurrogate(text)).toBe(true);
+    }
+    expect(hasLoneSurrogate('a\ud83d\ude00\uffff')).toBe(false);
+  });
+
   it('takes only the token from a next URL', () => {
     expect(nextToken({ next: 'https://evil.example/x/_search?limit=5&next=abc' })).toBe('abc');
     expect(nextToken({ next: '/_search?next=&next=b%2Bc' })).toBe('b+c');
     expect(nextToken({ next: null })).toBeNull();
-    expect(nextToken({ next: 'https://h/_search?limit=5' })).toBeNull();
-    expect(nextToken({ next: 'https://[bad' })).toBeNull();
-    expect(nextToken({ next: 5 })).toBeNull();
     expect(nextToken({})).toBeNull();
     expect(nextToken(null)).toBeNull();
   });
+
+  it.each([5, '', 'https://h/_search?limit=5', 'https://h/_search?next=', 'https://[bad'])(
+    'refuses the next value %j',
+    (next) => {
+      expect(() => nextToken({ next })).toThrow(MalformedCursorError);
+    },
+  );
 });
 
 describe('validateValue', () => {
@@ -291,6 +304,8 @@ describe('mirrors', () => {
     expect(schemaProblems({}, expected)).toEqual([
       'the Flux API does not allow get_one on the collection',
       'the Flux API does not allow get_many on the collection',
+      'the Flux API does not allow create on the collection',
+      'the Flux API does not allow update on the collection',
       "'namespace' is not a field of the collection (a string field)",
       "'key' is not a field of the collection (a string field)",
       "'value' is not a field of the collection (a json field)",

@@ -19,6 +19,7 @@ import {
 import type { FluxClient } from '@foxnose/sdk';
 
 import {
+  MalformedCursorError,
   RETIRED_PREFIX,
   compareNamespaces,
   compareStrings,
@@ -26,6 +27,7 @@ import {
   encodeNamespace,
   externalId,
   extractText,
+  hasLoneSurrogate,
   isPlainObject,
   literalPrefix,
   matchesFilter,
@@ -69,11 +71,11 @@ export interface FoxNoseItem extends Item, ItemTrust {}
 /** A `SearchItem` with the record's trust metadata. */
 export interface FoxNoseSearchItem extends SearchItem, ItemTrust {}
 
-/** What a write declares about its content, sent as `provenance`. */
-export interface FoxNoseProvenance {
-  untrusted_fields: string[];
-  source?: string;
-}
+/**
+ * What a write declares about its content, sent unchanged as `provenance`, e.g.
+ * `{ untrusted_fields: ['value'], source: 'support-inbox' }`.
+ */
+export type FoxNoseProvenance = Record<string, unknown>;
 
 /** How a `query` is searched. */
 export type FoxNoseStoreSearchMode = 'hybrid' | 'vector' | 'text';
@@ -197,6 +199,12 @@ function checkLabels(namespace: unknown): asserts namespace is string[] {
           `Namespace labels cannot contain ${bad[1]}.`,
       );
     }
+    if (hasLoneSurrogate(label)) {
+      throw new InvalidNamespaceError(
+        `Invalid namespace label ${JSON.stringify(label)} found in ${JSON.stringify(namespace)}. ` +
+          'Namespace labels must be valid Unicode text (no lone surrogates).',
+      );
+    }
   }
 }
 
@@ -215,6 +223,9 @@ function checkPutNamespace(namespace: unknown): void {
 function checkKey(key: unknown): void {
   if (typeof key !== 'string') {
     throw new Error(`key must be a string, got ${typeof key}`);
+  }
+  if (hasLoneSurrogate(key)) {
+    throw new Error(`key ${JSON.stringify(key)} must be valid Unicode text (no lone surrogates)`);
   }
 }
 
@@ -366,7 +377,8 @@ export class FoxNoseStore extends BaseStore {
   private readonly provenance?: FoxNoseProvenance;
   private readonly maxScan: number;
   private readonly contentFields: string[];
-  private schemaChecked: boolean;
+  /** The schema check in flight or passed; `null` until one is started or after a failure. */
+  private schemaCheck: Promise<void> | null;
   private mirrorTypes: Record<string, string | null>;
 
   constructor(fields: FoxNoseStoreInput) {
@@ -449,7 +461,7 @@ export class FoxNoseStore extends BaseStore {
     this.similarityThreshold = similarityThreshold;
     this.provenance = provenance ? { ...provenance } : undefined;
     this.maxScan = maxScan;
-    this.schemaChecked = !checkSchema;
+    this.schemaCheck = checkSchema ? null : Promise.resolve();
     this.mirrorTypes = Object.fromEntries(mirrors.map((f) => [f, null]));
     this.contentFields = [valueField, ...mirrors, ...(textField !== null ? [textField] : [])];
   }
@@ -476,7 +488,7 @@ export class FoxNoseStore extends BaseStore {
     const ops = operations.map(parseOp);
     const results: unknown[] = ops.map(() => null);
     if (ops.length === 0) return results as OperationResults<Op>;
-    await this.checkSchema();
+    await this.ensureSchema();
 
     // Every put's record is built before any read or write, so a value that
     // cannot be stored fails the whole batch without side effects.
@@ -516,8 +528,16 @@ export class FoxNoseStore extends BaseStore {
 
   // --- transport --------------------------------------------------------------------
 
+  /** Check the schema once; concurrent first operations share the request. */
+  private ensureSchema(): Promise<void> {
+    this.schemaCheck ??= this.checkSchema().catch((error: unknown) => {
+      this.schemaCheck = null;
+      throw error;
+    });
+    return this.schemaCheck;
+  }
+
   private async checkSchema(): Promise<void> {
-    if (this.schemaChecked) return;
     const schema = await this.client.getSchema(this.collectionPath);
     const problems = schemaProblems(schema, {
       namespaceField: this.namespaceField,
@@ -533,7 +553,6 @@ export class FoxNoseStore extends BaseStore {
       );
     }
     this.mirrorTypes = mirrorTypes(schema, this.filterFields);
-    this.schemaChecked = true;
   }
 
   private query(body: Record<string, unknown>, token: string | null = null): Promise<unknown> {
@@ -549,14 +568,15 @@ export class FoxNoseStore extends BaseStore {
       this.collectionPath,
       resourceKey,
       data,
-      this.provenance ? { provenance: this.provenance } : undefined,
+      // the SDK types name the known keys; any object is sent as it is
+      this.provenance ? { provenance: this.provenance as any } : undefined,
     );
   }
 
   private create(data: Record<string, unknown>, key: string): Promise<unknown> {
     return this.client.createResource(this.collectionPath, data, {
       key,
-      ...(this.provenance ? { provenance: this.provenance } : {}),
+      ...(this.provenance ? { provenance: this.provenance as any } : {}),
     });
   }
 
@@ -595,7 +615,8 @@ export class FoxNoseStore extends BaseStore {
       }
       const response = await this.query({ where: { $: { any_of: alternatives } }, limit: PAGE });
       const records = this.records(response);
-      if (nextToken(response) !== null) {
+      // any cursor at all, usable or not, means the answer is not complete
+      if (own(response as object, 'next') !== null) {
         throw new FoxNoseStoreError(
           `more than ${PAGE} records match ${chunk.length} store items in ` +
             `'${this.collectionPath}'; the collection holds duplicate items`,
@@ -642,6 +663,26 @@ export class FoxNoseStore extends BaseStore {
       }
     }
     return results as FluxRecord[];
+  }
+
+  /** The cursor of the next page, or `null`; refuse a cursor that cannot end. */
+  private nextPage(response: unknown, records: FluxRecord[], seen: Set<string>): string | null {
+    let token: string | null;
+    try {
+      token = nextToken(response);
+    } catch (error) {
+      if (!(error instanceof MalformedCursorError)) throw error;
+      throw new FoxNoseStoreError(`'${this.collectionPath}': ${error.message}`);
+    }
+    if (token === null) return null;
+    if (records.length === 0 || seen.has(token)) {
+      throw new FoxNoseStoreError(
+        `'${this.collectionPath}' returned a cursor that does not advance; the results ` +
+          'would be incomplete',
+      );
+    }
+    seen.add(token);
+    return token;
   }
 
   private isRetired(record: FluxRecord): boolean {
@@ -714,6 +755,7 @@ export class FoxNoseStore extends BaseStore {
     let token: string | null = null;
     let scanned = 0;
     const page = complete ? Math.min(PAGE, wanted) : PAGE;
+    const tokens = new Set<string>();
     for (;;) {
       // Never ask for more than the scan budget has left.
       const limit = Math.min(page, this.maxScan - scanned);
@@ -726,7 +768,7 @@ export class FoxNoseStore extends BaseStore {
         if (matchesFilter(item.value, op.filter)) matches.push(item);
       }
       if (matches.length >= wanted) break;
-      token = nextToken(response);
+      token = this.nextPage(response, records, tokens);
       if (token === null) break;
       if (scanned >= this.maxScan) {
         throw new FoxNoseStoreError(
@@ -769,6 +811,7 @@ export class FoxNoseStore extends BaseStore {
   }
 
   private async runList(op: ListOp): Promise<string[][]> {
+    if (op.limit === 0) return [];
     let prefix: string[] = [];
     for (const [matchType, path] of op.matchConditions) {
       if (matchType !== 'prefix') continue;
@@ -777,6 +820,7 @@ export class FoxNoseStore extends BaseStore {
     }
     const where = { $: { all_of: [this.scope(prefix)] } };
     const seen = new Map<string, string[]>();
+    const tokens = new Set<string>();
     let token: string | null = null;
     let scanned = 0;
     for (;;) {
@@ -790,7 +834,7 @@ export class FoxNoseStore extends BaseStore {
           seen.set(encoded, decodeNamespace(encoded));
         }
       }
-      token = nextToken(response);
+      token = this.nextPage(response, records, tokens);
       if (token === null) break;
       if (scanned >= this.maxScan) {
         throw new FoxNoseStoreError(
@@ -806,23 +850,25 @@ export class FoxNoseStore extends BaseStore {
 
   private recordData(op: PutOp, raw: Record<string, unknown>): Record<string, unknown> {
     const value = toJson(raw);
-    const data: Record<string, unknown> = {
-      [this.namespaceField]: encodeNamespace(op.namespace),
-      [this.keyField]: op.key,
-      [this.valueField]: value,
-    };
+    // Built from entries: `Object.fromEntries` defines own properties, so no field
+    // name can reach the prototype.
+    const data: Array<[string, unknown]> = [
+      [this.namespaceField, encodeNamespace(op.namespace)],
+      [this.keyField, op.key],
+      [this.valueField, value],
+    ];
     if (this.textField !== null && op.index !== false) {
       const text = extractText(value, op.index ?? this.indexFields);
-      if (text) data[this.textField] = text;
+      if (text) data.push([this.textField, text]);
     }
     for (const field of this.filterFields) {
       // A missing or null key leaves the mirror empty.
       const mirrored = own(value, field);
       if (mirrored !== null) {
-        data[field] = mirrorValue(field, mirrored, this.mirrorTypes[field]);
+        data.push([field, mirrorValue(field, mirrored, this.mirrorTypes[field])]);
       }
     }
-    return data;
+    return Object.fromEntries(data);
   }
 
   private async applyPut(

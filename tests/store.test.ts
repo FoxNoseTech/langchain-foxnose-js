@@ -91,6 +91,19 @@ describe('FoxNoseStore — construction', () => {
     ).toThrow('provenance needs @foxnose/sdk 0.9 or later');
   });
 
+  it.each(['namespaceField', 'keyField', 'valueField', 'textField', 'filterFields'])(
+    'refuses __proto__ and names with a leading underscore in %s',
+    (option) => {
+      const flux = new FakeFlux();
+      for (const name of ['__proto__', '_x']) {
+        const value = option === 'filterFields' ? [name] : name;
+        expect(() => makeStore(flux, { [option]: value } as never)).toThrow(
+          /cannot start with '_'/,
+        );
+      }
+    },
+  );
+
   it('accepts no text field', () => {
     expect(() => setup({ textField: null })).not.toThrow();
   });
@@ -144,6 +157,29 @@ describe('FoxNoseStore — validation', () => {
     await expect(run(store, op)).rejects.toThrow(message);
     expect(flux.requests).toEqual([]);
   });
+
+  it.each(['\ud800', 'a\udc00'])(
+    'refuses a lone surrogate (%j) before any request',
+    async (bad) => {
+      const { store, flux } = setup({ checkSchema: true });
+      for (const op of [
+        { namespace: [bad], key: 'k' },
+        { namespace: [bad], key: 'k', value: { x: 1 } },
+        { namespacePrefix: [bad] },
+        { matchConditions: [{ matchType: 'suffix', path: [bad] }] },
+      ]) {
+        await expect(run(store, op)).rejects.toThrow(InvalidNamespaceError);
+        await expect(run(store, op)).rejects.toThrow(/valid Unicode text \(no lone surrogates\)/);
+      }
+      for (const op of [
+        { namespace: ['a'], key: bad },
+        { namespace: ['a'], key: bad, value: { x: 1 } },
+      ]) {
+        await expect(run(store, op)).rejects.toThrow(/^key .* must be valid Unicode text/);
+      }
+      expect(flux.requests).toEqual([]);
+    },
+  );
 
   it('refuses an unknown filter operator before any request', async () => {
     const { store, flux } = setup();
@@ -330,6 +366,23 @@ describe('FoxNoseStore — put and get', () => {
     const error = await store.put(['a'], 'k', { x: 1 }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(FoxnoseAPIError);
     expect((error as FoxnoseAPIError).statusCode).toBe(422);
+  });
+
+  it('keeps a __proto__ key of the value as data', async () => {
+    const { store, flux } = setup({ filterFields: ['constructor'] });
+    const value = JSON.parse('{"__proto__": {"a": 1}, "constructor": "c"}');
+    await store.put(['a'], 'k', value);
+    const written = flux.requests.find((r) => r.path === '/api/memories/')!.body.data;
+    expect(written.constructor).toBe('c');
+    expect(JSON.stringify(written.value)).toBe('{"__proto__":{"a":1},"constructor":"c"}');
+    expect(JSON.stringify((await store.get(['a'], 'k'))!.value)).toBe(JSON.stringify(value));
+  });
+
+  it('passes any provenance object through', async () => {
+    const provenance = { source: 'memory', extra: { nested: [1] } };
+    const { store, flux } = setup({ provenance });
+    await store.put(['a'], 'k', { x: 1 });
+    expect(lastBody(flux).provenance).toEqual(provenance);
   });
 
   it('writes to the configured fields', async () => {
@@ -680,6 +733,54 @@ describe('FoxNoseStore — listNamespaces', () => {
   });
 });
 
+// A cursor that cannot be followed fails the call instead of truncating it.
+describe('FoxNoseStore — cursors', () => {
+  const record = (i: number) => ({
+    _sys: { key: `r${i}`, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' },
+    data: { namespace: 'a.', key: `k${i}`, value: { i } },
+  });
+  const page = (ids: number[], next: unknown) => ({ results: ids.map(record), next });
+  const cases: Array<[string, Array<ReturnType<typeof page>>]> = [
+    ['without a token', [page([1], 'https://h/_search?limit=5')]],
+    ['that is not a URL', [page([1], 5)]],
+    ['on an empty page', [page([], 'https://h/_search?next=abc')]],
+    [
+      'seen before',
+      [page([1], 'https://h/_search?next=abc'), page([2], 'https://h/_search?next=abc')],
+    ],
+  ];
+  const calls: Array<[string, (store: FoxNoseStore) => Promise<unknown>]> = [
+    ['search', (store) => store.search(['a'], { filter: { i: -1 } })],
+    ['listNamespaces', (store) => store.listNamespaces()],
+  ];
+
+  describe.each(calls)('%s', (_call, call) => {
+    it.each(cases)('refuses a cursor %s', async (_name, pages) => {
+      const { store, flux } = setup();
+      flux.failNext = pages.map((p) => json(200, p));
+      const error = await call(store).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(FoxNoseStoreError);
+      expect((error as Error).message).toContain('cursor');
+      expect(flux.requests).toHaveLength(pages.length);
+    });
+  });
+
+  it.each(['https://h/_search?limit=5', '', 'https://h/_search?next=abc'])(
+    'refuses a lookup answer with next %j',
+    async (next) => {
+      const { store, flux } = setup();
+      flux.failNext = [json(200, page([1], next))];
+      await expect(store.get(['a'], 'k1')).rejects.toThrow(/duplicate items/);
+    },
+  );
+
+  it('sends nothing to list zero namespaces', async () => {
+    const { store, flux } = setup();
+    expect(await store.listNamespaces({ limit: 0 })).toEqual([]);
+    expect(flux.requests).toEqual([]);
+  });
+});
+
 describe('FoxNoseStore — batch', () => {
   it('reads the state before the writes', async () => {
     const { store } = setup();
@@ -876,8 +977,10 @@ describe('FoxNoseStore — schema check', () => {
   const require = (s: any, field: string) => s.json_schema.required.push(field);
 
   it.each<[string, (s: any) => unknown, RegExp]>([
-    ['no get_one', (s) => (s.actions = ['get_many']), /get_one/],
-    ['no get_many', (s) => (s.actions = ['get_one']), /get_many/],
+    ['no get_one', (s) => without(s.actions, 'get_one'), /allow get_one/],
+    ['no get_many', (s) => without(s.actions, 'get_many'), /allow get_many/],
+    ['no create', (s) => without(s.actions, 'create'), /allow create/],
+    ['no update', (s) => without(s.actions, 'update'), /allow update/],
     ['namespace', (s) => without(s.filterable_fields, 'namespace'), /'namespace' is not a filt/],
     ['key', (s) => without(s.filterable_fields, 'key'), /'key' is not a filterable/],
     ['no value', (s) => delete properties(s).value, /'value' is not a field/],
@@ -955,6 +1058,22 @@ describe('FoxNoseStore — schema check', () => {
     await expect(store.put(['a'], 'k', { kind: ['a'] })).rejects.toThrow(
       /string, number or boolean/,
     );
+  });
+
+  it('is one request for concurrent first operations', async () => {
+    const { store, flux } = setup({ checkSchema: true });
+    await Promise.all([store.get(['a'], 'k'), store.get(['a'], 'j')]);
+    expect(flux.requests.filter((r) => r.path.endsWith('_schema'))).toHaveLength(1);
+  });
+
+  it('fails every waiting operation and then retries', async () => {
+    const { store, flux } = setup({ checkSchema: true });
+    flux.schemaOverride = { actions: [] };
+    const settled = await Promise.allSettled([store.get(['a'], 'k'), store.get(['a'], 'j')]);
+    expect(settled.map((s) => s.status)).toEqual(['rejected', 'rejected']);
+    expect(methods(flux)).toEqual(['GET']);
+    flux.schemaOverride = null;
+    expect(await store.get(['a'], 'k')).toBeNull();
   });
 
   it('is repeated after a failure', async () => {

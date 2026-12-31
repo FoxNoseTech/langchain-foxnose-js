@@ -146,7 +146,7 @@ export class FakeFlux {
       searchable_fields: ['content', 'key', 'kind', 'n', 'namespace', 'text'],
       non_searchable_fields: ['value'],
       filterable_fields: ['key', 'kind', 'n', 'namespace'],
-      actions: this.getOne ? ['get_one', 'get_many'] : ['get_many'],
+      actions: [...(this.getOne ? ['get_one'] : []), 'get_many', 'create', 'update'],
     };
   }
 
